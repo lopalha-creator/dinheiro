@@ -189,6 +189,10 @@ textarea.nota { display: block; padding: 4px 16px 14px; resize: none; min-height
 .mes-cab { display: flex; justify-content: space-between; padding: 14px 16px 4px; font-size: 13px; font-weight: 700; color: var(--sec); }
 .cartao-cab + .mes-cab { padding-top: 4px; }
 button.mes-cab { width: 100%; }
+.saldado { display: flex; align-items: center; gap: 8px; padding: 10px 16px; font-size: 13px; font-weight: 700; color: var(--verde); }
+.saldado::before, .saldado::after { content: ""; flex: 1; border-top: 1px dashed var(--sep); }
+.saldado svg { width: 16px; height: 16px; flex: none; }
+.linha.mov.antigo { opacity: .55; }
 .conta-nota { font-size: 13px; color: var(--sec); padding: 0 16px 6px; overflow-wrap: anywhere; }
 .nota-cartao { padding: 0; }
 .nota-cartao textarea.nota { padding: 14px 16px; min-height: 48px; overflow: hidden; }
@@ -497,8 +501,20 @@ const movOrdenados = f => f.movimentos
 const subUltimo = f => { const m = movOrdenados(f).at(-1); return m ? `${m.desc || 'sem descrição'} · ${dataCurta(m.data)}` : 'sem movimentos'; };
 /** O que se gastou num item num mês (por omissão, no mês atual). */
 const gastoMes = (f, k = mesAtual()) => f.movimentos.reduce((s, m) => s + (m.data.startsWith(k) ? m.valor : 0), 0);
-/** A conta escrita como na nota: "115,82 tricount + 4,60 pré casa − 2,50 fino ibar" */
-const expressao = f => movOrdenados(f)
+/** Os índices (por ordem de data) dos movimentos depois dos quais o saldo ficou a 0: as contas ficaram saldadas. */
+function saldadoEm(f) {
+  let t = 0;
+  const zeros = new Set();
+  movOrdenados(f).forEach((m, i) => { t += m.valor; if (t === 0) zeros.add(i); });
+  return zeros;
+}
+/** Os movimentos desde a última vez que as contas ficaram saldadas (a conta recomeça do 0). */
+function desdeSaldado(f) {
+  const movs = movOrdenados(f), zeros = [...saldadoEm(f)].filter(i => i < movs.length - 1);
+  return zeros.length ? movs.slice(Math.max(...zeros) + 1) : movs;
+}
+/** A conta escrita como na nota: "115,82 tricount + 4,60 pré casa − 2,50 fino ibar" (nas dívidas, desde o último 0). */
+const expressao = f => desdeSaldado(f)
   .map((m, i) => (m.valor < 0 ? '− ' : i ? '+ ' : '') + numero(m.valor) + (m.desc ? ' ' + m.desc : ''))
   .join(' ');
 function acharFicha(id) {
@@ -1606,9 +1622,17 @@ function vFicha(tipo) {
   const movs = [...movOrdenados(f)].reverse();
   h += `<section class="cartao">${cabCartao('Movimentos')}`;
   // nas dívidas, a conta como na nota não se perde
-  if (div && movs.length > 1) h += `<p class="conta-nota">${esc(expressao(f))} = ${esc(numSinal(t))}</p>`;
+  if (div && desdeSaldado(f).length > 1) h += `<p class="conta-nota">${esc(expressao(f))} = ${esc(numSinal(t))}</p>`;
   if (!movs.length) h += btnAdicionar('novo-mov', 'Adicionar movimento');
-  else if (div) h += movs.map(m => linhaMov(m, false, f)).join('');
+  else if (div) {
+    // onde o saldo voltou a 0 fica a marca «Contas saldadas»; o que está para trás fica mais claro
+    const zeros = saldadoEm(f), n = movs.length, ultimo = Math.max(-1, ...[...zeros].filter(i => i < n - 1));
+    h += movs.map((m, j) => {
+      const i = n - 1 - j, linhaM = linhaMov(m, false, f);
+      return (zeros.has(i) ? `<div class="saldado">${ic.certo}<span>Contas saldadas · ${esc(dataCurta(m.data))}</span></div>` : '') +
+        (i <= ultimo ? linhaM.replace('class="linha mov', 'class="linha mov antigo') : linhaM);
+    }).join('');
+  }
   else {
     let mes = '';
     for (const m of movs) {
