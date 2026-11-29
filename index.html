@@ -193,6 +193,16 @@ button.mes-cab { width: 100%; }
 .saldado::before, .saldado::after { content: ""; flex: 1; border-top: 1px dashed var(--sep); }
 .saldado svg { width: 16px; height: 16px; flex: none; }
 .linha.mov.antigo { opacity: .55; }
+.linha.mov.sel { cursor: pointer; }
+.sel-mov { appearance: none; -webkit-appearance: none; flex: none; width: 24px; height: 24px; border-radius: 50%; border: 2px solid var(--ter); display: grid; place-items: center; }
+.sel-mov:checked { background: var(--acc-forte); border-color: var(--acc-forte); }
+.sel-mov:checked::after { content: ""; width: 6px; height: 11px; border: solid #fff; border-width: 0 2.5px 2.5px 0; transform: translateY(-1px) rotate(45deg); }
+.linha.mov.sel.antigo:has(.sel-mov:checked) { opacity: 1; }
+/* a soma dos escolhidos fica à vista por cima das abas */
+.barra-sel { position: fixed; left: 12px; right: 12px; bottom: calc(env(safe-area-inset-bottom) + 70px); z-index: 4; max-width: 616px; margin: 0 auto;
+  display: flex; flex-direction: column; gap: 2px; padding: 12px 16px; border-radius: 18px; background: var(--toast); color: #fff; font-size: 14px; box-shadow: 0 6px 20px rgba(0,0,0,.2); }
+.barra-sel b { font-size: 16px; font-variant-numeric: tabular-nums; }
+.barra-sel span { color: rgba(255,255,255,.75); font-size: 13px; overflow-wrap: anywhere; }
 .conta-nota { font-size: 13px; color: var(--sec); padding: 0 16px 6px; overflow-wrap: anywhere; }
 .nota-cartao { padding: 0; }
 .nota-cartao textarea.nota { padding: 14px 16px; min-height: 48px; overflow: hidden; }
@@ -255,7 +265,7 @@ input[type=month] { width: auto; text-align: right; color: var(--acc); font-weig
 .comp span { min-width: 3px; }
 
 /* ocultar valores (para mostrar o ecrã a alguém) */
-.oculto :is(.val, .valor-g, #v-conta, .orc-l, .valor-m, .leg, .sub, .pct, .pilula, .graf text, .cartao-cab .dir:not(:has(button)), .conta-nota, .mes-cab span + span, textarea.nota:not(:focus)) { filter: blur(8px); }
+.oculto :is(.val, .valor-g, #v-conta, .orc-l, .barra-sel, .valor-m, .leg, .sub, .pct, .pilula, .graf text, .cartao-cab .dir:not(:has(button)), .conta-nota, .mes-cab span + span, textarea.nota:not(:focus)) { filter: blur(8px); }
 
 /* barra de separadores */
 .tabs {
@@ -510,8 +520,16 @@ function saldadoEm(f) {
 }
 /** Os movimentos desde a última vez que as contas ficaram saldadas (a conta recomeça do 0). */
 function desdeSaldado(f) {
-  const movs = movOrdenados(f), zeros = [...saldadoEm(f)].filter(i => i < movs.length - 1);
+  const movs = movOrdenados(f), zeros = [...saldadoEm(f)];
   return zeros.length ? movs.slice(Math.max(...zeros) + 1) : movs;
+}
+/** A soma dos movimentos escolhidos, escrita como na nota: "3 escolhidos: 10 jantar − 4 pagou = 6". */
+function textoSel(f) {
+  const ms = movOrdenados(f).filter(m => ui.sel.has(m.id));
+  if (!ms.length) return 'Toca nos movimentos para os somar.';
+  const t = ms.reduce((s, m) => s + m.valor, 0);
+  const conta = ms.map((m, i) => (m.valor < 0 ? '− ' : i ? '+ ' : '') + numero(m.valor) + (m.desc ? ' ' + m.desc : '')).join(' ');
+  return `<b>${ms.length} ${ms.length === 1 ? 'escolhido' : 'escolhidos'} = ${euroSinal(t)}</b><span>${esc(conta)}</span>`;
 }
 /** A conta escrita como na nota: "115,82 tricount + 4,60 pré casa − 2,50 fino ibar" (nas dívidas, desde o último 0). */
 const expressao = f => desdeSaldado(f)
@@ -586,6 +604,7 @@ const ui = {
   anim: '',
   periodo: lerPref('periodo', 'Tudo'),
   oculto: lerPref('oculto', '') === '1',
+  selecionar: null, sel: new Set(), // dívidas: a pessoa em que se escolhem movimentos para somar, e os escolhidos
 };
 let camada = null; // folha ou menu aberto
 
@@ -1620,18 +1639,24 @@ function vFicha(tipo) {
     `<button class="lig" data-a="orcamento" data-id="${f.id}">Mudar</button>`)}${medidorOrc(gastoMes(f), f.orcamento)}</section>`;
   // os movimentos mais recentes em cima; nos gastos, separados por mês
   const movs = [...movOrdenados(f)].reverse();
-  h += `<section class="cartao">${cabCartao('Movimentos')}`;
-  // nas dívidas, a conta como na nota não se perde
-  if (div && desdeSaldado(f).length > 1) h += `<p class="conta-nota">${esc(expressao(f))} = ${esc(numSinal(t))}</p>`;
+  const sel = div && ui.selecionar === f.id && movs.length > 0;
+  h += `<section class="cartao">${cabCartao('Movimentos', div && movs.length > 1 ? `<button class="lig" data-a="selecionar">${sel ? 'Feito' : 'Selecionar'}</button>` : '')}`;
+  // nas dívidas, a conta como na nota (desde o último 0; saldadas, recomeça do 0)
+  if (div && movs.length > 1) { const d = desdeSaldado(f); h += `<p class="conta-nota">${d.length ? `${esc(expressao(f))} = ${esc(numSinal(t))}` : 'Contas saldadas: a conta recomeça do 0.'}</p>`; }
   if (!movs.length) h += btnAdicionar('novo-mov', 'Adicionar movimento');
   else if (div) {
     // onde o saldo voltou a 0 fica a marca «Contas saldadas»; o que está para trás fica mais claro
-    const zeros = saldadoEm(f), n = movs.length, ultimo = Math.max(-1, ...[...zeros].filter(i => i < n - 1));
+    const zeros = saldadoEm(f), n = movs.length, ultimo = Math.max(-1, ...zeros);
     h += movs.map((m, j) => {
-      const i = n - 1 - j, linhaM = linhaMov(m, false, f);
+      const i = n - 1 - j;
+      let linhaM = linhaMov(m, false, f);
+      // a selecionar: cada movimento tem uma caixa, e em baixo aparece a soma dos escolhidos
+      if (sel) linhaM = linhaM.replace(/^<button class="linha mov([^"]*)" data-a="mov" data-id="([^"]*)">/,
+        `<label class="linha mov sel$1"><input type="checkbox" class="sel-mov" data-id="$2" data-v="${m.valor}"${ui.sel.has(m.id) ? ' checked' : ''}>`).replace(/<\/button>$/, '</label>');
       return (zeros.has(i) ? `<div class="saldado">${ic.certo}<span>Contas saldadas · ${esc(dataCurta(m.data))}</span></div>` : '') +
         (i <= ultimo ? linhaM.replace('class="linha mov', 'class="linha mov antigo') : linhaM);
     }).join('');
+    if (sel) h += `<div class="barra-sel" id="barra-sel" aria-live="polite">${textoSel(f)}</div>`;
   }
   else {
     let mes = '';
@@ -2631,6 +2656,7 @@ document.addEventListener('click', e => {
       render(); scrollTo(0, 0); return;
     case 'ver-todas': irPara(id); ui.ficha[id] = null; render(); scrollTo(0, 0); return;
     case 'voltar':
+      ui.selecionar = null; ui.sel = new Set();
       ui.ficha[ui.tab] = null; ui.anim = 'volta';
       render(); scrollTo(0, ui.scroll[ui.tab] || 0); return;
     case 'abrir': // abre uma conta, pessoa ou item, mesmo que esteja noutro separador
@@ -2638,6 +2664,11 @@ document.addEventListener('click', e => {
       ui.ficha[ui.tab] = id; ui.anim = 'entra';
       render(); scrollTo(0, 0); return;
     case 'ordenar': ui.ordenar = !ui.ordenar; render(); return;
+    case 'selecionar': {
+      const f = naFicha()[1];
+      ui.selecionar = ui.selecionar === f?.id ? null : f?.id; ui.sel = new Set();
+      render(); return;
+    }
     case 'mover-conta': mover(db.contas, id, +b.dataset.d); break;
     case 'mover-ficha': { const g = db.grupos.find(g => g.fichas.some(f => f.id === id)); if (g) mover(g.fichas, id, +b.dataset.d); break; }
 
@@ -2953,6 +2984,14 @@ document.addEventListener('change', e => {
   guardar(); render(); toast(`${c.nome}: ${euro(v)}`, desfaz);
 });
 document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.id === 'v-conta') { e.preventDefault(); e.target.blur(); } });
+
+// Dívidas: escolher um movimento para a soma atualiza só a barra de baixo.
+document.addEventListener('change', e => {
+  if (!e.target.classList?.contains('sel-mov')) return;
+  if (e.target.checked) ui.sel.add(e.target.dataset.id); else ui.sel.delete(e.target.dataset.id);
+  const f = acharFicha(ui.selecionar)[1], b = $('#barra-sel');
+  if (f && b) b.innerHTML = textoSel(f);
+});
 
 // No iPhone, escolher noutra lista (select) avisa com "change".
 document.addEventListener('change', e => {
