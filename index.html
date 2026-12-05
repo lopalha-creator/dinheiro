@@ -1091,7 +1091,7 @@ const linhaRecente = ({ m, f, g, t, e }) => {
 /** Um movimento dentro de uma pessoa ou item: descrição, data (e a conta por onde passou) e valor. */
 function linhaMov(m, gasto, f) {
   const v = valorMov(m, gasto), c = m.conta ? db.contas.find(c => c.id === m.conta) : contaVia(m, f, gasto);
-  const sub = [dataCurta(m.data), gasto ? nomeTipo(tipoDe(m, f)) : '', m.fixa ? 'fixa' : '', m.pago ? 'pago' : '', m.partilha ? 'partilhado' : '', c ? (m.partilha || (m.descontado || m.valor) > 0 ? `pago com ${c.nome}` : `recebido em ${c.nome}`) : ''];
+  const sub = [dataCurta(m.data), gasto ? nomeTipo(tipoDe(m, f)) : '', m.quem ? `pago por ${m.quem}` : '', m.gasto ? 'conta como gasto' : '', m.fixa ? 'fixa' : '', m.pago ? 'pago' : '', m.partilha ? 'partilhado' : '', c ? (m.partilha || (m.descontado || m.valor) > 0 ? `pago com ${c.nome}` : `recebido em ${c.nome}`) : ''];
   return `<button class="linha mov${m.pago ? ' pago' : ''}" data-a="mov" data-id="${m.id}"><div class="txt"><div class="tit${m.desc ? '' : ' sec'}">${esc(m.desc || 'Sem descrição')}</div>` +
     `<div class="sub">${esc(sub.filter(Boolean).join(' · '))}</div></div><div class="val ${v.cls}">${v.texto}</div></button>`;
 }
@@ -1896,6 +1896,8 @@ function folhaMov(movId) {
         ${db.contas.length ? `<label class="linha"><span class="txt">Conta</span><select id="f-conta"><option value="">Nenhuma</option>${db.contas.map(c =>
           `<option value="${c.id}"${c.id === contaMov ? ' selected' : ''}>${esc(c.nome)}</option>`).join('')}</select></label>` : ''}
       </div>
+      ${div ? `<div class="cartao"><label class="linha" id="f-gasto-linha"><span class="txt">Conta como gasto meu<span class="det">ex.: pagou-te um jantar com o que te devia</span></span>
+        <input type="checkbox" class="interruptor" id="f-gasto"${m?.gasto ? ' checked' : ''}></label></div>` : ''}
       <p class="rodape" id="f-ajuda" aria-live="polite"></p>`,
     extra: (m && div && !m.pagoDe ? (m.pago && f.movimentos.some(x => x.id === m.pago)
         ? `<section class="cartao"><button class="linha acao" data-a="desmarcar-pago" data-id="${m.id}">${avatarIcone(ic.repor)}Desmarcar como pago</button></section>`
@@ -1929,6 +1931,9 @@ function folhaMov(movId) {
         else if (contaVia(novo, f, !div)) novo.semConta = true;
         f.movimentos.push(novo);
       }
+      // dívidas: alguém pagou-te uma coisa (ex.: um jantar) com o que te devia; pode contar como gasto teu
+      const alvo = m || f.movimentos.at(-1);
+      if (div && dados.valor < 0 && $('#f-gasto')?.checked) porGastoPago(alvo, f.nome); else if (div) tirarGastoPago(alvo);
       if (mexeu) toast(`${mexeu.nome}: ${euro(mexeu.valor)}`);
       return true;
     },
@@ -1942,7 +1947,13 @@ function ajudaSinal() {
   // na tua parte de uma despesa partilhada, o que sai da conta é o total (que muda na mesma medida que a tua parte)
   const quanto = m?.partilha && m.descontado && c && v !== null ? m.descontado + ((camada.sinal ? -Math.abs(v) : Math.abs(v)) - m.valor) : null;
   const sai = quanto !== null ? quanto >= 0 : !camada.sinal, montante = quanto !== null ? quanto : v;
-  const incluido = c && m && !m.conta && camada.via === c.id;
+  const incluido = c && m && !m.conta && camada.via === c.id, lg = $('#f-gasto-linha');
+  if (lg) lg.closest('.cartao').style.display = camada.sinal ? '' : 'none'; // só quando te pagaram (Devo eu −)
+  if (lg && camada.sinal && $('#f-gasto').checked) {
+    el.textContent = `Tira ao que ${camada.nome} te deve e conta como gasto teu${v ? ' de ' + euro(Math.abs(v)) : ''} (em Gastos, «Pago por outros»).` +
+      (c ? ` Com a conta ${c.nome}, também ${camada.sinal ? 'entra' : 'sai'} dinheiro dela; se não entrou, escolhe Nenhuma.` : '');
+    return;
+  }
   el.textContent = [
     camada.div ? (camada.sinal ? `Tira ao que ${camada.nome} te deve: pagou-te, ou és tu que lhe deves.` : `Soma ao que ${camada.nome} te deve.`) : '',
     incluido ? `Já está incluído no valor de ${c.nome}.`
@@ -2260,6 +2271,26 @@ function somaPartilha() {
     : `${c ? `Sai ${euro(total)} de ${c.nome}` : `Total ${euro(total)}`} · gasto ${euro(partes[0])} · devem-te ${euro(total - partes[0])}`;
 }
 /** O item de Gastos com este nome (o da conta); se não houver, é criado em "Dia a dia". */
+/** Um movimento (de dívidas ou gastos) pelo id: [ficha, movimento]. */
+function acharMov(id) {
+  for (const g of db.grupos) for (const f of g.fichas) { const m = f.movimentos.find(x => x.id === id); if (m) return [f, m]; }
+  return [null, null];
+}
+/**
+ * Alguém te pagou uma coisa (um jantar, por exemplo) e isso tira ao que te devia: o movimento da dívida (m, negativo)
+ * fica ligado a um gasto teu em «Pago por outros», sem sair de nenhuma conta. Corrigir a dívida corrige o gasto.
+ */
+function porGastoPago(m, pessoa) {
+  let g = m.gasto && acharMov(m.gasto)[1];
+  if (!g) { g = { id: uid() }; fichaGasto('Pago por outros').movimentos.push(g); m.gasto = g.id; }
+  Object.assign(g, { valor: -m.valor, desc: m.desc || `pago por ${pessoa}`, data: m.data, pagoPor: m.id, quem: pessoa });
+}
+function tirarGastoPago(m) {
+  if (!m?.gasto) return;
+  const [f] = acharMov(m.gasto);
+  if (f) f.movimentos = f.movimentos.filter(x => x.id !== m.gasto);
+  delete m.gasto;
+}
 function fichaGasto(nome) {
   let f = gruposDe('gastos').flatMap(g => g.fichas).find(f => norm(f.nome) === norm(nome));
   if (!f) grupoChamado('Dia a dia', 'gastos').fichas.push(f = { id: uid(), nome, nota: '', movimentos: [] });
@@ -2808,6 +2839,8 @@ document.addEventListener('click', e => {
         if (devolver) ajustarDesconto(m, null);
         f.movimentos = f.movimentos.filter(x => x !== m);
         for (const x of f.movimentos) { if (x.pago === m.id) delete x.pago; if (x.pagoDe === m.id) delete x.pagoDe; }
+        tirarGastoPago(m);
+        if (m.pagoPor) { const d = acharMov(m.pagoPor)[1]; if (d) delete d.gasto; }
       };
       if (m?.partilha) {
         // a conta que pagou o total está ligada ao gasto da tua parte
@@ -2995,6 +3028,7 @@ document.addEventListener('change', e => {
 
 // No iPhone, escolher noutra lista (select) avisa com "change".
 document.addEventListener('change', e => {
+  if (e.target.id === 'f-gasto') { ajudaSinal(); return; }
   if (e.target.id !== 'f-conta') return;
   if ($('#f-soma')) somaPartilha();
   if ($('#f-ajuda')) ajudaSinal();
