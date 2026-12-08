@@ -241,6 +241,8 @@ code { font: 700 14px/1.3 ui-monospace, Menlo, monospace; background: var(--fill
 .orc-l .neg { color: var(--verm); }
 .orc-btn { display: block; width: 100%; }
 .setas { display: flex; gap: 6px; }
+.g-modos { margin: 0 16px 8px; }
+.g-modos button { flex: 1; }
 .setas .icbtn { font-size: 22px; font-weight: 700; line-height: 1; color: var(--acc); }
 .setas .icbtn:disabled { color: var(--ter); }
 .seg.curto { flex: none; }
@@ -604,6 +606,7 @@ const ui = {
   anim: '',
   periodo: lerPref('periodo', 'Tudo'),
   oculto: lerPref('oculto', '') === '1',
+  gModo: lerPref('gModo', 'mes'), gAncora: null, gPer: null, // Gastos: o período escolhido e o dia à volta do qual está
   selecionar: null, sel: new Set(), // dívidas: a pessoa em que se escolhem movimentos para somar, e os escolhidos
 };
 let camada = null; // folha ou menu aberto
@@ -899,16 +902,80 @@ function esteMes(chave = mesAtual()) {
       : `<p class="texto">${atual ? 'Ainda não há' : 'Não houve'} gastos em ${mes}.</p>`,
   };
 }
+/* ---------- o período em Gastos: um dia, um mês, 3 meses, um ano ou tudo, com setas ---------- */
+const MODOS_GASTOS = [['dia', 'Dia'], ['mes', 'Mês'], ['3m', '3M'], ['ano', 'Ano'], ['tudo', 'Tudo']];
+const somaMeses = (k, n) => { let [a, m] = k.split('-').map(Number); m += n; while (m < 1) { m += 12; a--; } while (m > 12) { m -= 12; a++; } return `${a}-${String(m).padStart(2, '0')}`; };
+const fimMes = k => `${k}-${String(new Date(Date.UTC(+k.slice(0, 4), +k.slice(5, 7), 0)).getUTCDate()).padStart(2, '0')}`;
+const maiuscula = t => t[0].toUpperCase() + t.slice(1);
+/** O período (de, ate) do modo à volta da data "ancora", o nome e as datas para as setas (ant, seg). */
+function periodoGastos(modo, ancora) {
+  const k = ancora.slice(0, 7), ano = ancora.slice(0, 4), comAno = a => a === hoje().slice(0, 4) ? '' : ' ' + a;
+  if (modo === 'dia') {
+    const datas = [...new Set(movGastos().map(m => m.data))].sort();
+    return { de: ancora, ate: ancora, titulo: ancora === hoje() ? 'Hoje' : maiuscula(fmtDiaSemana.format(new Date(ancora + 'T00:00Z'))),
+      ant: datas.filter(d => d < ancora).at(-1), seg: datas.find(d => d > ancora && d <= hoje()) || (ancora < hoje() ? hoje() : null) };
+  }
+  if (modo === 'mes') return { de: k + '-01', ate: fimMes(k), titulo: maiuscula(MESES_LONGOS[+k.slice(5) - 1]) + comAno(ano),
+    ant: somaMeses(k, -1) + '-01', seg: somaMeses(k, 1) + '-01' };
+  if (modo === '3m') {
+    const k0 = somaMeses(k, -2), a0 = k0.slice(0, 4);
+    return { de: k0 + '-01', ate: fimMes(k), titulo: `${maiuscula(MESES[+k0.slice(5) - 1])}${a0 !== ano ? ' ' + a0 : ''} – ${MESES[+k.slice(5) - 1]}${a0 !== ano ? ' ' + ano : comAno(ano)}`,
+      ant: somaMeses(k, -3) + '-01', seg: somaMeses(k, 3) + '-01' };
+  }
+  if (modo === 'ano') return { de: ano + '-01-01', ate: ano + '-12-31', titulo: ano, ant: `${+ano - 1}-06-01`, seg: `${+ano + 1}-06-01` };
+  return { de: '0000-01-01', ate: hoje(), titulo: 'Desde o início' };
+}
+/** Os meses de um período, em colunas (até ao mês atual e desde o primeiro gasto). */
+function colunasMeses(de, ate, L) {
+  const porMes = new Map();
+  for (const { m } of L) porMes.set(m.data.slice(0, 7), (porMes.get(m.data.slice(0, 7)) || 0) + m.valor);
+  const prim = primeiroMesGastos();
+  let k = de.slice(0, 7) < prim ? prim : de.slice(0, 7);
+  const fim = ate.slice(0, 7) > mesAtual() ? mesAtual() : ate.slice(0, 7), barras = [];
+  while (k <= fim) {
+    barras.push({ rot: MESES[+k.slice(5) - 1], nome: `${MESES_LONGOS[+k.slice(5) - 1]} de ${k.slice(0, 4)}`, valor: porMes.get(k) || 0 });
+    k = somaMeses(k, 1);
+  }
+  return barras;
+}
+/** O cartão do período no topo de Gastos: total, comparação, gráfico, orçamento, tipos e a lista dos gastos. */
+function cartaoPeriodo() {
+  if (!movGastos().length) return '';
+  const modo = ui.gModo, prim = movGastos().reduce((d, m) => m.data < d ? m.data : d, hoje());
+  if (!ui.gAncora || ui.gAncora > hoje()) ui.gAncora = hoje();
+  const P = periodoGastos(modo, ui.gAncora), L = gastosEntre(P.de, P.ate), total = L.reduce((t, x) => t + x.m.valor, 0);
+  ui.gPer = P; // para «Para onde vai» e a lista
+  const pode = d => d && d <= hoje() && periodoGastos(modo, d).ate >= prim;
+  const setas = modo === 'tudo' ? '' : `<span class="dir setas"><button class="icbtn peq" data-a="g-nav" data-id="${P.ant || ''}" aria-label="Anterior"${pode(P.ant) ? '' : ' disabled'}>‹</button>` +
+    `<button class="icbtn peq" data-a="g-nav" data-id="${P.seg || ''}" aria-label="Seguinte"${P.seg && P.seg <= hoje() ? '' : ' disabled'}>›</button></span>`;
+  const chips = `<div class="chips g-modos">${MODOS_GASTOS.map(([id, nome]) => `<button data-a="g-modo" data-id="${id}" class="${modo === id ? 'on' : ''}">${nome}</button>`).join('')}</div>`;
+  let leg = '', graf = '';
+  if (modo === 'mes') { const em = esteMes(P.de.slice(0, 7)); leg = em.leg; graf = em.graf; }
+  else if (modo === 'dia') leg = esc(`${L.length} ${L.length === 1 ? 'gasto' : 'gastos'}`);
+  else {
+    const barras = colunasMeses(P.de, P.ate, L), n = Math.max(1, barras.length);
+    leg = esc(`média de ${euro(Math.round(total / n))} por mês`);
+    graf = barras.some(b => b.valor) ? grafColunas(barras, { destaque: 'todos', rotulos: barras.length <= 12, rotulo: 'Gastos por mês' }) : '';
+  }
+  const orc = modo === 'mes' && db.orcamento ? `<button class="orc-btn" data-a="orcamento" aria-label="Mudar o orçamento">${medidorOrc(total, db.orcamento)}</button>` : '';
+  const tipos = modo === 'dia' ? '' : tiposEntre(P.de, P.ate);
+  const lista = modo === 'dia' ? listaPorDia(L, false)
+    : L.length ? `<button class="linha acao" data-a="ver-tipo" data-id="" data-de="${P.de}" data-ate="${P.ate}" data-texto="${esc(P.titulo)}">${avatarIcone(ic.gastos)}Ver os gastos, dia a dia</button>` : '';
+  return `<section class="cartao">${cabCartao(P.titulo, setas)}${chips}
+    <div class="leitura"><div class="valor-m" data-ler="valor">${euroG(total)}</div><div class="leg" data-ler="leg">${leg}</div></div>
+    ${orc}${graf}${tipos ? `<div class="partes">${tipos}</div>` : ''}${lista || (modo === 'dia' ? '<p class="texto">Sem gastos neste dia.</p>' : '')}
+    ${modo === 'mes' && !db.orcamento ? `<button class="linha acao" data-a="orcamento">${avatarIcone(ic.alvo)}Definir orçamento do mês</button>` : ''}</section>`;
+}
 /** O primeiro mês com gastos (até onde se pode recuar no cartão do mês). */
 const primeiroMesGastos = () => movGastos().reduce((k, m) => m.data.slice(0, 7) < k ? m.data.slice(0, 7) : k, mesAtual());
 const mesAnterior = k => { let [a, m] = k.split('-').map(Number); if (--m < 1) { m = 12; a--; } return `${a}-${String(m).padStart(2, '0')}`; };
-/** Os tipos de gasto de um mês, do maior para o menor; tocar num mostra os gastos dele nesse mês. */
-function tiposDoMes(k) {
+/** Os tipos de gasto de um período, do maior para o menor; tocar num mostra os gastos dele nesse período. */
+function tiposEntre(de, ate) {
   const t = new Map();
   for (const g of gruposDe('gastos')) for (const f of g.fichas) for (const m of f.movimentos)
-    if (m.data.startsWith(k)) { const id = tipoDe(m, f); t.set(id, (t.get(id) || 0) + m.valor); }
+    if (m.data >= de && m.data <= ate) { const id = tipoDe(m, f); t.set(id, (t.get(id) || 0) + m.valor); }
   const partes = [...t].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]), soma = partes.reduce((s, [, v]) => s + v, 0);
-  return partes.map(([id, v]) => `<button class="linha gasto-parte" data-a="ver-tipo" data-id="${id}" data-mes="${k}">${avatar(nomeTipo(id), slotTipo(id))}<div class="txt">
+  return partes.map(([id, v]) => `<button class="linha gasto-parte" data-a="ver-tipo" data-id="${id}" data-de="${de}" data-ate="${ate}">${avatar(nomeTipo(id), slotTipo(id))}<div class="txt">
     <div class="parte-l"><span class="tit">${esc(nomeTipo(id))}</span><span class="val">${euro(v)}</span></div>
     <div class="medidor" aria-hidden="true"><span style="width:${r1(v / soma * 100)}%"></span></div></div><span class="pct">${fmtPct.format(v / soma)}</span></button>`).join('');
 }
@@ -918,18 +985,14 @@ function tiposDoMes(k) {
  * Nos itens de uma conta (como os do atalho), as descrições que mais pesam dizem em quê.
  * Com mais de 7 itens, os mais pequenos juntam-se em «Outros».
  */
-function paraOndeVai() {
+function paraOndeVai(de, ate) {
   const itens = gruposDe('gastos').flatMap(g => g.fichas.map(f => [f, g]));
-  const movs = itens.flatMap(([f]) => f.movimentos);
-  if (!movs.length) return null;
-  const [, texto, dias] = PERIODOS.find(p => p[0] === ui.periodo) || PERIODOS[3];
-  const desde = diaDe(hoje()) - dias; // conta os últimos N dias, com hoje
-  const inicio = Math.min(...movs.map(m => diaDe(m.data)));
+  if (!itens.some(([f]) => f.movimentos.length)) return null;
   const repetido = n => itens.filter(([f]) => norm(f.nome) === norm(n)).length > 1;
   let total = 0;
   const partes = [];
   for (const [f, g] of itens) {
-    const ms = f.movimentos.filter(m => diaDe(m.data) > desde);
+    const ms = f.movimentos.filter(m => m.data >= de && m.data <= ate);
     const v = ms.reduce((s, m) => s + m.valor, 0);
     total += v;
     if (v <= 0) continue;
@@ -950,7 +1013,6 @@ function paraOndeVai() {
   const soma = partes.reduce((s, p) => s + p.valor, 0);
   return {
     total,
-    quando: inicio > desde ? 'desde ' + dataPT(isoDe(inicio)) : texto,
     corpo: partes.length ? `<div class="partes">${partes.map(p => linhaOnde(p, soma)).join('')}</div>`
       : '<p class="texto">Sem gastos neste período.</p>',
   };
@@ -1296,56 +1358,35 @@ function tipoDe(m, f) {
   if (tipoExiste(d)) return d;
   return adivinharTipo(m.desc) || adivinharTipo(f?.nome) || 'outros';
 }
-/** «Por tipo»: quanto foi para cada tipo de gasto no período escolhido, com as descrições que mais pesam. */
-function porTipo() {
-  const movs = gruposDe('gastos').flatMap(g => g.fichas.flatMap(f => f.movimentos.map(m => [m, f])));
-  if (!movs.length) return null;
-  const [, texto, dias] = PERIODOS.find(p => p[0] === ui.periodo) || PERIODOS[3];
-  const desde = diaDe(hoje()) - dias, inicio = Math.min(...movs.map(([m]) => diaDe(m.data)));
-  const tipos = new Map();
-  let total = 0;
-  for (const [m, f] of movs) {
-    if (diaDe(m.data) <= desde) continue;
-    const id = tipoDe(m, f), x = tipos.get(id) || { id, valor: 0, n: 0, desc: new Map() };
-    x.valor += m.valor; x.n++; total += m.valor;
-    const k = norm(m.desc || f.nome), d = x.desc.get(k) || { texto: m.desc || f.nome, v: 0 };
-    d.v += m.valor; x.desc.set(k, d); tipos.set(id, x);
-  }
-  const partes = [...tipos.values()].filter(x => x.valor > 0).sort((a, b) => b.valor - a.valor);
-  const soma = partes.reduce((t, x) => t + x.valor, 0);
-  const linhaT = x => {
-    const q = x.valor / soma, top = [...x.desc.values()].filter(d => d.v > 0).sort((a, b) => b.v - a.v).slice(0, 3).map(d => d.texto).join(' · ');
-    return `<button class="linha gasto-parte" data-a="ver-tipo" data-id="${x.id}">${avatar(nomeTipo(x.id), slotTipo(x.id))}<div class="txt">
-      <div class="parte-l"><span class="tit">${esc(nomeTipo(x.id))}</span><span class="val">${euro(x.valor)}</span></div>
-      <div class="parte-l"><span class="sub">${esc(top || `${x.n} movimentos`)}</span><span class="pct">${fmtPct.format(q)}</span></div>
-      <div class="medidor" aria-hidden="true"><span style="width:${r1(q * 100)}%"></span></div></div></button>`;
-  };
-  return {
-    total, quando: inicio > desde ? 'desde ' + dataPT(isoDe(inicio)) : texto,
-    corpo: partes.length ? `<div class="partes">${partes.map(linhaT).join('')}</div>` : '<p class="texto">Sem gastos neste período.</p>',
-  };
-}
-/**
- * Os gastos de um tipo (id) e/ou de um mês (mes); sem mês, no período escolhido. Tocar num abre-o (para mudar o
- * tipo, por exemplo).
- */
-function folhaTipo(id, mes = '') {
-  let [, texto, dias] = PERIODOS.find(p => p[0] === ui.periodo) || PERIODOS[3], desde = diaDe(hoje()) - dias;
-  if (mes) texto = `em ${MESES_LONGOS[+mes.slice(5) - 1]}${mes.slice(0, 4) === hoje().slice(0, 4) ? '' : ' de ' + mes.slice(0, 4)}`;
+/** Os gastos de um período (de–ate), de todos os tipos ou de um (id). */
+function gastosEntre(de, ate, id = '') {
   const L = [];
   for (const g of gruposDe('gastos')) for (const f of g.fichas) f.movimentos.forEach((m, i) => {
-    if ((mes ? m.data.startsWith(mes) : diaDe(m.data) > desde) && (!id || tipoDe(m, f) === id)) L.push({ m, f, g, i, data: m.data });
+    if (m.data >= de && m.data <= ate && (!id || tipoDe(m, f) === id)) L.push({ m, f, g, i, data: m.data });
   });
-  L.sort((a, b) => a.data < b.data ? 1 : a.data > b.data ? -1 : b.i - a.i);
-  const total = L.reduce((t, x) => t + x.m.valor, 0);
-  const linhas = L.map(({ m, f }) => {
+  return L.sort((a, b) => a.data < b.data ? 1 : a.data > b.data ? -1 : b.i - a.i);
+}
+/** Os gastos de uma lista, dia a dia (do mais recente), com o total de cada dia; tocar num abre-o. */
+function listaPorDia(L, comDias = true) {
+  let h = '', dia = '';
+  for (const { m, f } of L) {
+    if (comDias && m.data !== dia) {
+      dia = m.data;
+      const t = L.filter(x => x.data === dia).reduce((s, x) => s + x.m.valor, 0);
+      h += `<div class="mes-cab"><span>${esc(dataCurta(dia))}</span><span>${euro(t)}</span></div>`;
+    }
     const v = valorMov(m, true);
-    return `<button class="linha" data-a="abrir-mov" data-tipo="gastos" data-id="${f.id}" data-mov="${m.id}">${avatar(f.nome)}<div class="txt">` +
-      `<div class="tit">${esc(m.desc || f.nome)}</div><div class="sub">${esc(`${f.nome} · ${dataCurta(m.data)}`)}</div></div><div class="val ${v.cls}">${v.texto}</div></button>`;
-  }).join('');
+    h += `<button class="linha" data-a="abrir-mov" data-tipo="gastos" data-id="${f.id}" data-mov="${m.id}">${avatarIcone(ic.gastos)}<div class="txt">` +
+      `<div class="tit">${esc(m.desc || f.nome)}</div><div class="sub">${esc([f.nome, nomeTipo(tipoDe(m, f))].join(' · '))}</div></div><div class="val ${v.cls}">${v.texto}</div></button>`;
+  }
+  return h;
+}
+/** Os gastos de um período (e, com id, de um tipo), dia a dia. */
+function folhaTipo(id, de, ate, texto = '') {
+  const L = gastosEntre(de, ate, id), total = L.reduce((t, x) => t + x.m.valor, 0);
   abrir({
     tipo: 'folha', titulo: id ? nomeTipo(id) : 'Gastos', ok: false,
-    corpo: `<div id="f-res"><section class="cartao">${cabCartao(`${L.length} ${L.length === 1 ? 'gasto' : 'gastos'}${texto ? ' ' + texto : ''}`, `<span class="dir">${euro(total)}</span>`)}${linhas}</section></div>
+    corpo: `<div id="f-res"><section class="cartao">${cabCartao(`${L.length} ${L.length === 1 ? 'gasto' : 'gastos'}${texto ? ' · ' + texto : ''}`, `<span class="dir">${euro(total)}</span>`)}${listaPorDia(L)}</section></div>
       <p class="rodape">${L.length ? 'Toca num gasto para o abrir (e, se quiseres, mudar-lhe o tipo).' : ''}</p>`,
   });
 }
@@ -1576,28 +1617,10 @@ function vGrupos(tipo) {
     h += `<div class="cab-valor"><div class="rot">Total gasto</div><div class="valor-g">${euroG(total)}</div>
       ${gm ? `<div class="leg">média de ${euro(gm.media)} por mês</div>` : ''}</div>`;
     if (!ui.ordenar) {
-      // o mês à vista (setas para os anteriores): por dia, o orçamento, os tipos e a lista dos gastos
-      const primeiro = primeiroMesGastos();
-      if (!ui.mesGastos || ui.mesGastos > mesAtual() || ui.mesGastos < primeiro) ui.mesGastos = mesAtual();
-      const k = ui.mesGastos, em = esteMes(k), nomeMes = MESES_LONGOS[+k.slice(5) - 1];
-      if (em) {
-        const ant = mesAnterior(k), seg = mesSeguinte(k);
-        const setas = `<span class="dir setas"><button class="icbtn peq" data-a="mes-gastos" data-id="${ant}" aria-label="Mês anterior"${ant < primeiro ? ' disabled' : ''}>‹</button>` +
-          `<button class="icbtn peq" data-a="mes-gastos" data-id="${seg}" aria-label="Mês seguinte"${seg > mesAtual() ? ' disabled' : ''}>›</button></span>`;
-        const orc = db.orcamento ? `<button class="orc-btn" data-a="orcamento" aria-label="Mudar o orçamento">${medidorOrc(em.total, db.orcamento)}</button>` : '';
-        const tipos = tiposDoMes(k);
-        h += cartaoGraf({
-          titulo: k === mesAtual() ? 'Este mês' : nomeMes[0].toUpperCase() + nomeMes.slice(1) + (k.slice(0, 4) === hoje().slice(0, 4) ? '' : ' ' + k.slice(0, 4)),
-          valor: euroG(em.total), leg: em.leg, filtros: setas,
-          graf: orc + em.graf + (tipos ? `<div class="partes">${tipos}</div>` : '') +
-            (em.total ? `<button class="linha acao" data-a="ver-tipo" data-id="" data-mes="${k}">${avatarIcone(ic.gastos)}Ver os gastos de ${nomeMes}</button>` : '') +
-            (db.orcamento ? '' : `<button class="linha acao" data-a="orcamento">${avatarIcone(ic.alvo)}Definir orçamento do mês</button>`),
-        });
-      }
-      const pt = porTipo();
-      if (pt) h += cartaoGraf({ titulo: 'Por tipo', valor: euroG(pt.total), leg: esc(pt.quando), graf: pt.corpo, filtros: chipsPeriodo() });
-      const pv = paraOndeVai();
-      if (pv) h += cartaoGraf({ titulo: 'Para onde vai', valor: euroG(pv.total), leg: esc(pv.quando), graf: pv.corpo, filtros: chipsPeriodo() });
+      // o período escolhido (dia, mês, 3 meses, ano ou tudo): o total, os tipos e os gastos; «Para onde vai» segue-o
+      h += cartaoPeriodo();
+      const pv = ui.gPer && paraOndeVai(ui.gPer.de, ui.gPer.ate);
+      if (pv) h += cartaoGraf({ titulo: 'Para onde vai', valor: euroG(pv.total), leg: esc(ui.gPer.titulo), graf: pv.corpo });
     }
   }
   for (const g of gs) {
@@ -2732,8 +2755,9 @@ document.addEventListener('click', e => {
       guardar(); fechar(); render(); toast('Objetivo apagado', desfaz); return;
     }
     case 'pesquisa': folhaPesquisa(); return;
-    case 'ver-tipo': folhaTipo(id, b.dataset.mes || ''); return;
-    case 'mes-gastos': ui.mesGastos = id; render(); return;
+    case 'ver-tipo': folhaTipo(id, b.dataset.de, b.dataset.ate, b.dataset.texto || ui.gPer?.titulo || ''); return;
+    case 'g-modo': ui.gModo = id; ui.gAncora = null; gravarPref('gModo', id); render(); return; // cada modo começa no período de hoje
+    case 'g-nav': if (id) { ui.gAncora = id; render(); } return;
     case 'abrir-mov': // abre o item e logo a folha do movimento
       irPara(b.dataset.tipo); ui.ficha[ui.tab] = id; ui.anim = 'entra';
       render(); scrollTo(0, 0); folhaMov(b.dataset.mov); return;
