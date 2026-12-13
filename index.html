@@ -967,7 +967,7 @@ function cartaoPeriodo() {
     graf = barras.some(b => b.valor) ? grafColunas(barras, { destaque: 'todos', rotulos: barras.length <= 12, rotulo: 'Gastos por mês' }) : '';
   }
   const orc = modo === 'mes' && db.orcamento ? `<button class="orc-btn" data-a="orcamento" aria-label="Mudar o orçamento">${medidorOrc(total, db.orcamento)}</button>` : '';
-  const tipos = modo === 'dia' ? '' : tiposEntre(P.de, P.ate);
+  const tipos = modo === 'dia' ? '' : tiposEntre(P.de, P.ate, ui.gTiposTodos ? Infinity : 5);
   const lista = modo === 'dia' ? listaPorDia(L, false)
     : L.length ? `<button class="linha acao" data-a="ver-tipo" data-id="" data-de="${P.de}" data-ate="${P.ate}" data-texto="${esc(P.titulo)}">${avatarIcone(ic.gastos)}Ver os gastos, dia a dia</button>` : '';
   return `<section class="cartao">${cabCartao(P.titulo, setas)}${chips}
@@ -979,15 +979,18 @@ function cartaoPeriodo() {
 const primeiroMesGastos = () => movGastos().reduce((k, m) => m.data.slice(0, 7) < k ? m.data.slice(0, 7) : k, mesAtual());
 const mesAnterior = k => { let [a, m] = k.split('-').map(Number); if (--m < 1) { m = 12; a--; } return `${a}-${String(m).padStart(2, '0')}`; };
 /** Os tipos de gasto de um período, do maior para o menor; tocar num mostra os gastos dele nesse período. */
-function tiposEntre(de, ate) {
+function tiposEntre(de, ate, max = Infinity) {
   const t = new Map(), n = new Map();
   for (const g of gruposDe('gastos')) for (const f of g.fichas) for (const m of f.movimentos)
     if (m.data >= de && m.data <= ate) { const id = tipoDe(m, f); t.set(id, (t.get(id) || 0) + m.valor); n.set(id, (n.get(id) || 0) + 1); }
   const partes = [...t].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]), soma = partes.reduce((s, [, v]) => s + v, 0);
-  return partes.map(([id, v]) => `<button class="linha gasto-parte" data-a="ver-tipo" data-id="${id}" data-de="${de}" data-ate="${ate}">${avatar(nomeTipo(id), slotTipo(id))}<div class="txt">
+  const mais = partes.length > max + 1 ? partes.length - max : 0; // esconder só um não poupa nada
+  return partes.slice(0, mais ? max : Infinity).map(([id, v]) => `<button class="linha gasto-parte" data-a="ver-tipo" data-id="${id}" data-de="${de}" data-ate="${ate}">${avatar(nomeTipo(id), slotTipo(id))}<div class="txt">
     <div class="parte-l"><span class="tit">${esc(nomeTipo(id))}</span><span class="val">${euro(v)}</span></div>
     <div class="parte-l"><span class="sub">${n.get(id)} ${n.get(id) === 1 ? 'gasto' : 'gastos'}</span><span class="pct">${fmtPct.format(v / soma)}</span></div>
-    <div class="medidor" aria-hidden="true"><span style="width:${r1(v / soma * 100)}%"></span></div></div></button>`).join('');
+    <div class="medidor" aria-hidden="true"><span style="width:${r1(v / soma * 100)}%"></span></div></div></button>`).join('') +
+    (mais ? `<button class="linha acao" data-a="g-tipos-todos">${avatarIcone(ic.mais3)}Mais ${mais} tipos</button>` : '') +
+    (max === Infinity && partes.length > 6 ? `<button class="linha acao" data-a="g-tipos-todos">${avatarIcone(ic.mais3)}Mostrar menos</button>` : '');
 }
 
 /**
@@ -1149,6 +1152,20 @@ function recentes(n) {
   db.entradas.forEach((e, i) => L.push({ e, i, data: e.data }));
   return L.sort((a, b) => a.data < b.data ? 1 : a.data > b.data ? -1 : b.i - a.i).slice(0, n);
 }
+/** Todos os movimentos (gastos, dívidas, entradas e transferências), dia a dia, do mais recente. */
+function folhaTodos() {
+  const L = recentes(Infinity), MAX = 300;
+  let h = '', dia = '';
+  for (const x of L.slice(0, MAX)) {
+    if (x.data !== dia) { dia = x.data; h += `<div class="mes-cab"><span>${esc(dataCurta(dia))}</span></div>`; }
+    h += linhaRecente(x).replace(` · ${esc(dataCurta(x.data))}<`, '<'); // a data já está no cabeçalho do dia
+  }
+  abrir({
+    tipo: 'folha', titulo: 'Todos os movimentos', ok: false,
+    corpo: `<div id="f-res"><section class="cartao">${h || '<p class="texto">Ainda não há movimentos.</p>'}</section></div>` +
+      (L.length > MAX ? `<p class="rodape centro">Mostram-se os ${MAX} mais recentes; para os outros, usa a pesquisa.</p>` : ''),
+  });
+}
 /**
  * Valor de um movimento numa lista, como num extrato: um gasto é dinheiro que sai (−, sem cor) e um reembolso
  * entra (+, a verde); nas dívidas, o sinal guardado (+ é o que te devem). O verde e o vermelho ficam para os saldos.
@@ -1183,7 +1200,7 @@ function vResumo() {
     <div class="heroi-slides">${totais.map(([rot, v, ev]) => `<div class="slide"><div class="heroi-rot">${rot}</div>
       <div class="valor-g">${euroG(v)}</div>${ev ? `<span class="pilula">${esc(ev.texto)} ${esc(ev.quando)}</span>` : ''}</div>`).join('')}</div>
     <div class="pontos">${totais.map(([rot], i) => `<button data-a="slide" data-id="${i}" class="${(ui.slide || 0) === i ? 'on' : ''}" aria-label="${rot}"></button>`).join('')}</div>
-    <div class="botoes-acao">${botaoAcao('ficheiro-atalho', ic.ficheiro, 'Importar')}${botaoAcao('rapido', ic.atualizar, 'Atualizar', 'contas')}${botaoAcao('rapido', ic.dividas, 'Dívida', 'dividas')}${botaoAcao('rapido', ic.gastos, 'Gasto', 'gastos')}${botaoAcao('partilha', ic.dividir, 'Dividir')}</div>
+    <div class="botoes-acao">${botaoAcao('rapido', ic.gastos, 'Gasto', 'gastos')}${botaoAcao('rapido', ic.dividas, 'Dívida', 'dividas')}${botaoAcao('partilha', ic.dividir, 'Dividir')}${botaoAcao('rapido', ic.atualizar, 'Atualizar', 'contas')}${botaoAcao('ficheiro-atalho', ic.ficheiro, 'Importar')}</div>
   </header>`;
   if (vazio) return h + `<section class="cartao">${cabCartao('Começar')}
     <button class="linha acao" data-a="colar">${avatarIcone(ic.colar)}Colar os meus dados</button>
@@ -1193,7 +1210,7 @@ function vResumo() {
   if (faltaCopia()) h += `<section class="cartao">${cabCartao('Cópia de segurança')}<p class="texto">${textoCopia()} Na folha que abre, escolhe <b>Guardar em Ficheiros</b> → iCloud Drive.</p>
     <button class="linha acao" data-a="backup">${avatarIcone(ic.guardar)}Guardar cópia agora</button></section>`;
   const rec = recentes(5);
-  if (rec.length) h += `<section class="cartao">${cabCartao('Últimos movimentos')}${rec.map(linhaRecente).join('')}</section>`;
+  if (rec.length) h += `<section class="cartao">${cabCartao('Últimos movimentos', `<button class="lig" data-a="todos-movs">Ver todos</button>`)}${rec.map(linhaRecente).join('')}</section>`;
 
   // o saldo de cada conta, em quadrados
   if (db.contas.length) h += `<section class="cartao">${cabCartao('Contas', `<span class="dir">${euro(tc)}</span>`)}<div class="mosaico">${db.contas.map(c => {
@@ -2833,6 +2850,8 @@ document.addEventListener('click', e => {
     case 'ver-tipo': folhaTipo(id, b.dataset.de, b.dataset.ate, b.dataset.texto || ui.gPer?.titulo || ''); return;
     case 'g-modo': ui.gModo = id; ui.gAncora = null; gravarPref('gModo', id); render(); return; // cada modo começa no período de hoje
     case 'ver-mes-es': folhaEntrouSaiu(id); return;
+    case 'todos-movs': folhaTodos(); return;
+    case 'g-tipos-todos': ui.gTiposTodos = !ui.gTiposTodos; render(); return;
     case 'pedir': { // a mensagem para pedir o que a pessoa deve, com a conta (desde o último 0)
       const [, f] = naFicha(), t = totalFicha(f), d = desdeSaldado(f);
       const texto = `Olá ${f.nome}! Ficaram ${euro(t)} por acertar` + (d.length > 1 ? ` (${expressao(f)})` : d[0]?.desc ? ` (${d[0].desc})` : '') + '. Obrigado!';
