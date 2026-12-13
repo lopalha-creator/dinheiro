@@ -980,13 +980,14 @@ const primeiroMesGastos = () => movGastos().reduce((k, m) => m.data.slice(0, 7) 
 const mesAnterior = k => { let [a, m] = k.split('-').map(Number); if (--m < 1) { m = 12; a--; } return `${a}-${String(m).padStart(2, '0')}`; };
 /** Os tipos de gasto de um período, do maior para o menor; tocar num mostra os gastos dele nesse período. */
 function tiposEntre(de, ate) {
-  const t = new Map();
+  const t = new Map(), n = new Map();
   for (const g of gruposDe('gastos')) for (const f of g.fichas) for (const m of f.movimentos)
-    if (m.data >= de && m.data <= ate) { const id = tipoDe(m, f); t.set(id, (t.get(id) || 0) + m.valor); }
+    if (m.data >= de && m.data <= ate) { const id = tipoDe(m, f); t.set(id, (t.get(id) || 0) + m.valor); n.set(id, (n.get(id) || 0) + 1); }
   const partes = [...t].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]), soma = partes.reduce((s, [, v]) => s + v, 0);
   return partes.map(([id, v]) => `<button class="linha gasto-parte" data-a="ver-tipo" data-id="${id}" data-de="${de}" data-ate="${ate}">${avatar(nomeTipo(id), slotTipo(id))}<div class="txt">
     <div class="parte-l"><span class="tit">${esc(nomeTipo(id))}</span><span class="val">${euro(v)}</span></div>
-    <div class="medidor" aria-hidden="true"><span style="width:${r1(v / soma * 100)}%"></span></div></div><span class="pct">${fmtPct.format(v / soma)}</span></button>`).join('');
+    <div class="parte-l"><span class="sub">${n.get(id)} ${n.get(id) === 1 ? 'gasto' : 'gastos'}</span><span class="pct">${fmtPct.format(v / soma)}</span></div>
+    <div class="medidor" aria-hidden="true"><span style="width:${r1(v / soma * 100)}%"></span></div></div></button>`).join('');
 }
 
 /**
@@ -1203,7 +1204,9 @@ function vResumo() {
 
   // o que se gastou este mês, nos itens com mais gastos
   const doMes = gruposDe('gastos').flatMap(g => g.fichas).map(f => [f, gastoMes(f)]).filter(([, v]) => v).sort((a, b) => b[1] - a[1]);
-  if (doMes.length) h += `<section class="cartao">${cabCartao(`Gastos em ${MESES_LONGOS[+mesAtual().slice(5) - 1]}`, `<span class="dir">${euro(doMes.reduce((t, [, v]) => t + v, 0))}</span>`)}` +
+  const totMes = doMes.reduce((t, [, v]) => t + v, 0);
+  if (doMes.length) h += `<section class="cartao">${cabCartao(`Gastos em ${MESES_LONGOS[+mesAtual().slice(5) - 1]}`, db.orcamento ? verTudo('gastos', 'Ver tudo') : `<span class="dir">${euro(totMes)}</span>`)}` +
+    (db.orcamento ? `<button class="orc-btn" data-a="ver-todas" data-id="gastos">${medidorOrc(totMes, db.orcamento)}</button>` : '') +
     doMes.slice(0, 3).map(([f, v]) => linha(f.nome, euro(v), { a: 'abrir', tipo: 'gastos', id: f.id, avatar: avatar(f.nome), sub: subUltimo(f) })).join('') + '</section>';
 
   // quem te deve e a quem deves: as pessoas com saldo, das maiores para as menores
@@ -1676,7 +1679,7 @@ function vFicha(tipo) {
   const saldar = div && t ? botaoAcao('saldar', ic.certo, t > 0 ? 'Pagou tudo' : 'Paguei tudo') : '';
   let h = barra({ voltar: div ? 'Dívidas' : 'Gastos' }) + `<div class="perfil">${avatar(f.nome, slotNome(f.nome), 'grande')}<h1>${esc(f.nome)}</h1>
     <div class="valor-g ${div ? cor(t) : ''}">${euroG(t)}</div><div class="leg">${esc(legenda)}</div>
-    <div class="botoes-acao">${botaoAcao('novo-mov', ic.mais, 'Adicionar')}${saldar}${botaoAcao('menu-ficha', ic.mais3, 'Mais')}</div></div>`;
+    <div class="botoes-acao">${botaoAcao('novo-mov', ic.mais, 'Adicionar')}${saldar}${div && t > 0 ? botaoAcao('pedir', ic.partilhar, 'Pedir') : ''}${botaoAcao('menu-ficha', ic.mais3, 'Mais')}</div></div>`;
   h += `<section class="cartao nota-cartao"><textarea class="nota" data-campo="nota" rows="1" placeholder="Adicionar nota">${esc(f.nota)}</textarea></section>`;
   if (!div && f.orcamento) h += `<section class="cartao">${cabCartao(`Orçamento de ${MESES_LONGOS[+mesAtual().slice(5) - 1]}`,
     `<button class="lig" data-a="orcamento" data-id="${f.id}">Mudar</button>`)}${medidorOrc(gastoMes(f), f.orcamento)}</section>`;
@@ -2470,7 +2473,7 @@ function linhasEntrouSaiu() {
   for (let k = mesAtual(); k >= chaves[0]; k = somaMeses(k, -1)) {
     const e = ent.get(k) || 0, g = gas.get(k) || 0, nome = maiuscula(MESES_LONGOS[+k.slice(5) - 1]) + ' ' + k.slice(0, 4);
     L.push(linha(nome, euroSinal(e - g), { a: 'ver-mes-es', id: k, avatar: avatarIcone(e - g >= 0 ? ic.sobe : ic.desce),
-      sub: `entrou ${euro(e)} · gastaste ${euro(g)}`, cls: cor(e - g) }));
+      sub: `entrou ${euro(e)} · saiu ${euro(g)}`, cls: cor(e - g) }));
   }
   return L.join('');
 }
@@ -2830,6 +2833,13 @@ document.addEventListener('click', e => {
     case 'ver-tipo': folhaTipo(id, b.dataset.de, b.dataset.ate, b.dataset.texto || ui.gPer?.titulo || ''); return;
     case 'g-modo': ui.gModo = id; ui.gAncora = null; gravarPref('gModo', id); render(); return; // cada modo começa no período de hoje
     case 'ver-mes-es': folhaEntrouSaiu(id); return;
+    case 'pedir': { // a mensagem para pedir o que a pessoa deve, com a conta (desde o último 0)
+      const [, f] = naFicha(), t = totalFicha(f), d = desdeSaldado(f);
+      const texto = `Olá ${f.nome}! Ficaram ${euro(t)} por acertar` + (d.length > 1 ? ` (${expressao(f)})` : d[0]?.desc ? ` (${d[0].desc})` : '') + '. Obrigado!';
+      if (navigator.share) navigator.share({ text: texto }).catch(() => {});
+      else navigator.clipboard?.writeText(texto).then(() => toast('Mensagem copiada'), () => toast(texto));
+      return;
+    }
     case 'data-rapida': {
       const d = $('#f-data');
       if (d) { d.value = isoDe(diaDe(hoje()) - +id); d.dispatchEvent(new Event('input', { bubbles: true })); }
@@ -3188,6 +3198,43 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Enter' && camada.guardar && e.target.matches('#camada input')) {
     e.preventDefault(); $('[data-a="guardar-folha"]').click();
   }
+});
+
+/*
+ * Gestos do iPhone, que uma app do ecrã principal não tem sozinha: deslizar a partir da margem esquerda volta atrás
+ * (numa conta, pessoa ou item), e puxar uma folha para baixo pela barra de cima fecha-a.
+ */
+let gesto = null;
+document.addEventListener('touchstart', e => {
+  if (e.touches.length !== 1) { gesto = null; return; }
+  const t = e.touches[0], barra = e.target.closest?.('.folha-barra');
+  if (barra && !e.target.closest('button')) gesto = { tipo: 'folha', el: barra.closest('.folha'), x: t.clientX, y: t.clientY, d: 0 };
+  else if (!camada && t.clientX < 28 && $('main [data-a="voltar"]')) gesto = { tipo: 'voltar', el: $('main.pagina'), x: t.clientX, y: t.clientY, d: 0 };
+  else gesto = null;
+}, { passive: true });
+document.addEventListener('touchmove', e => {
+  if (!gesto) return;
+  const t = e.touches[0], dx = t.clientX - gesto.x, dy = t.clientY - gesto.y;
+  if (!gesto.ativo) {
+    const ao = gesto.tipo === 'voltar' ? dx : dy, outro = gesto.tipo === 'voltar' ? dy : dx;
+    if (Math.abs(outro) > Math.abs(ao)) { gesto = null; return; } // era para fazer scroll
+    if (ao < 8) return;
+    gesto.ativo = true; gesto.el.style.transition = 'none';
+  }
+  gesto.d = Math.max(0, gesto.tipo === 'voltar' ? dx : dy);
+  gesto.el.style.transform = gesto.tipo === 'voltar' ? `translateX(${gesto.d}px)` : `translateY(${gesto.d}px)`;
+}, { passive: true });
+document.addEventListener('touchend', () => {
+  const g = gesto;
+  gesto = null;
+  if (!g?.ativo) return;
+  g.el.style.transition = 'transform .2s ease-out';
+  if (g.tipo === 'folha') {
+    if (g.d > 110) fechar(); else g.el.style.transform = '';
+  } else if (g.d > innerWidth * .28) {
+    g.el.style.transform = `translateX(${innerWidth}px)`;
+    setTimeout(() => $('main [data-a="voltar"]')?.click(), 170);
+  } else g.el.style.transform = '';
 });
 
 // Gráficos: arrastar o dedo (ou passar o rato) mostra o valor em cada data.
