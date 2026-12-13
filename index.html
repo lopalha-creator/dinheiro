@@ -1652,7 +1652,8 @@ function vGrupos(tipo) {
         const gas = movGastos().reduce((t, m) => t + (m.data >= P2.de && m.data <= P2.ate ? m.valor : 0), 0);
         h += cartaoGraf({ titulo: 'Entrou e saiu', valor: euroG(ent - gas), cls: cor(ent - gas),
           leg: esc(`${P2.titulo}: entrou ${euro(ent)} · gastaste ${euro(gas)}`),
-          graf: b.graf + '<p class="texto">«Entrou» é só o dinheiro que acrescentaste às contas (Adicionar). O que te pagam de dívidas não conta, porque já era teu.</p>' });
+          graf: b.graf + '<p class="texto">«Entrou» é só o dinheiro que acrescentaste às contas (Adicionar). O que te pagam de dívidas não conta, porque já era teu.</p>' +
+            `<div class="mes-cab"><span>Mês a mês</span><span>saldo</span></div>${linhasEntrouSaiu()}` });
       }
     }
   }
@@ -2425,6 +2426,34 @@ function folhaEntrada(id) {
     },
   });
 }
+/** «Entrou e saiu» mês a mês (do mais recente): o que entrou, o que se gastou e a diferença; tocar abre o detalhe. */
+function linhasEntrouSaiu() {
+  const ent = new Map(), gas = new Map(), soma = (m, k, v) => m.set(k, (m.get(k) || 0) + v);
+  for (const e of db.entradas) soma(ent, e.data.slice(0, 7), e.valor);
+  for (const m of movGastos()) soma(gas, m.data.slice(0, 7), m.valor);
+  const chaves = [...ent.keys(), ...gas.keys()].filter(k => k <= mesAtual()).sort();
+  if (!chaves.length) return '';
+  const L = [];
+  for (let k = mesAtual(); k >= chaves[0]; k = somaMeses(k, -1)) {
+    const e = ent.get(k) || 0, g = gas.get(k) || 0, nome = maiuscula(MESES_LONGOS[+k.slice(5) - 1]) + ' ' + k.slice(0, 4);
+    L.push(linha(nome, euroSinal(e - g), { a: 'ver-mes-es', id: k, avatar: avatarIcone(e - g >= 0 ? ic.sobe : ic.desce),
+      sub: `entrou ${euro(e)} · gastaste ${euro(g)}`, cls: cor(e - g) }));
+  }
+  return L.join('');
+}
+/** O detalhe de um mês: as entradas e os gastos, para conferir. */
+function folhaEntrouSaiu(k) {
+  const de = k + '-01', ate = fimMes(k), nome = maiuscula(MESES_LONGOS[+k.slice(5) - 1]) + ' ' + k.slice(0, 4);
+  const es = db.entradas.filter(e => e.data >= de && e.data <= ate).sort((a, b) => a.data < b.data ? 1 : -1);
+  const gs = gastosEntre(de, ate), te = es.reduce((t, e) => t + e.valor, 0), tg = gs.reduce((t, x) => t + x.m.valor, 0);
+  abrir({
+    tipo: 'folha', titulo: nome, ok: false,
+    corpo: `<div class="cartao"><div class="leitura"><div class="valor-m ${cor(te - tg)}">${euroG(te - tg)}</div><div class="leg">entrou ${euro(te)} · gastaste ${euro(tg)}</div></div></div>
+      <div id="f-res"><section class="cartao">${cabCartao('Entrou', `<span class="dir">${euro(te)}</span>`)}${es.map(e => linhaEntrada(e)).join('') || '<p class="texto">Não entrou dinheiro neste mês.</p>'}</section>
+      <section class="cartao">${cabCartao('Gastos', `<span class="dir">${euro(tg)}</span>`)}${listaPorDia(gs) || '<p class="texto">Sem gastos neste mês.</p>'}</section></div>
+      <p class="rodape">Toca num movimento para o abrir e corrigir.</p>`,
+  });
+}
 /** Uma entrada de dinheiro numa lista; no histórico da conta (semConta), sem a conta nem a data. */
 function linhaEntrada(e, semConta = false) {
   const c = db.contas.find(x => x.id === (e.conta || e.viaConta));
@@ -2767,6 +2796,7 @@ document.addEventListener('click', e => {
     case 'pesquisa': folhaPesquisa(); return;
     case 'ver-tipo': folhaTipo(id, b.dataset.de, b.dataset.ate, b.dataset.texto || ui.gPer?.titulo || ''); return;
     case 'g-modo': ui.gModo = id; ui.gAncora = null; gravarPref('gModo', id); render(); return; // cada modo começa no período de hoje
+    case 'ver-mes-es': folhaEntrouSaiu(id); return;
     case 'g-nav': if (id) { ui.gAncora = id; render(); } return;
     case 'abrir-mov': // abre o item e logo a folha do movimento
       irPara(b.dataset.tipo); ui.ficha[ui.tab] = id; ui.anim = 'entra';
