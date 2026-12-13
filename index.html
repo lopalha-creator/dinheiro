@@ -1318,8 +1318,10 @@ function extratoConta(c) {
   return h;
 }
 
-function linhaFicha(f, div) {
-  const t = totalFicha(f), tem = f.movimentos.length > 0;
+/** O que se gastou num item num período { de, ate }. */
+const gastoEntre = (f, P) => f.movimentos.reduce((s, m) => s + (m.data >= P.de && m.data <= P.ate ? m.valor : 0), 0);
+function linhaFicha(f, div, P = null) {
+  const t = P ? gastoEntre(f, P) : totalFicha(f), tem = P ? f.movimentos.some(m => m.data >= P.de && m.data <= P.ate) : f.movimentos.length > 0;
   return linha(f.nome, tem ? euro(t) : '—', {
     a: 'abrir', tipo: div ? 'dividas' : 'gastos', id: f.id, avatar: avatar(f.nome),
     sub: f.nota || (!div && f.orcamento ? `${euro(gastoMes(f))} de ${euro(f.orcamento)} este mês` : subUltimo(f)),
@@ -1623,11 +1625,13 @@ function vGrupos(tipo) {
       if (pv) h += cartaoGraf({ titulo: 'Para onde vai', valor: euroG(pv.total), leg: esc(ui.gPer.titulo), graf: pv.corpo });
     }
   }
+  // nos gastos, os grupos e os itens mostram o período escolhido em cima (dia, mês, 3 meses, ano ou tudo)
+  const P = !div && !ui.ordenar ? ui.gPer : null;
   for (const g of gs) {
-    const n = g.fichas.length, t = totalGrupo(g);
+    const n = g.fichas.length, t = P ? g.fichas.reduce((s, f) => s + gastoEntre(f, P), 0) : totalGrupo(g);
     h += `<section class="cartao">${cabCartao(g.nome, `<span class="dir"><span class="val ${div ? cor(t) : 'sec'}">${euro(t)}</span>
       <button class="icbtn peq" data-a="menu-grupo" data-id="${g.id}" aria-label="Opções de ${esc(g.nome)}">${ic.mais3}</button></span>`)}` +
-      g.fichas.map((f, i) => ui.ordenar ? linhaOrdenar(f.nome, 'mover-ficha', f.id, i, n) : linhaFicha(f, div)).join('') +
+      g.fichas.map((f, i) => ui.ordenar ? linhaOrdenar(f.nome, 'mover-ficha', f.id, i, n) : linhaFicha(f, div, P)).join('') +
       (n || ui.ordenar ? '' : btnAdicionar('nova-ficha', div ? 'Adicionar pessoa' : 'Adicionar item', g.id)) + '</section>';
   }
   if (!ui.ordenar) {
@@ -1641,9 +1645,15 @@ function vGrupos(tipo) {
         db.fixas.map(linhaFixa).join('') + btnAdicionar('nova-fixa', 'Adicionar despesa fixa') + '</section>';
       const gm = grafGastosMes();
       if (gm) h += cartaoGraf({ titulo: 'Por mês', valor: euroG(gm.media), leg: 'média por mês', graf: gm.graf });
-      const b = balancoMes();
-      if (b) h += cartaoGraf({ titulo: 'Entrou e saiu', valor: euroG(b.saldo), cls: cor(b.saldo),
-        leg: esc(`entrou ${euro(b.entrou)} · gastaste ${euro(b.gastou)} em ${MESES_LONGOS[+mesAtual().slice(5) - 1]}`), graf: b.graf });
+      // entrou: só o dinheiro que acrescentaste às contas (Adicionar), não o que te pagaram de dívidas
+      const b = balancoMes(), P2 = ui.gPer;
+      if (b && P2) {
+        const ent = db.entradas.reduce((t, e) => t + (e.data >= P2.de && e.data <= P2.ate ? e.valor : 0), 0);
+        const gas = movGastos().reduce((t, m) => t + (m.data >= P2.de && m.data <= P2.ate ? m.valor : 0), 0);
+        h += cartaoGraf({ titulo: 'Entrou e saiu', valor: euroG(ent - gas), cls: cor(ent - gas),
+          leg: esc(`${P2.titulo}: entrou ${euro(ent)} · gastaste ${euro(gas)}`),
+          graf: b.graf + '<p class="texto">«Entrou» é só o dinheiro que acrescentaste às contas (Adicionar). O que te pagam de dívidas não conta, porque já era teu.</p>' });
+      }
     }
   }
   return h;
