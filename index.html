@@ -221,6 +221,15 @@ code { font: 700 14px/1.3 ui-monospace, Menlo, monospace; background: var(--fill
 /* gráficos */
 .leitura { padding: 0 16px; }
 .valor-m { font-size: 24px; font-weight: 800; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+/* folhas: sugestões de descrição, datas rápidas e o resultado de uma conta no valor */
+.sugestoes, .datas-rapidas { display: flex; gap: 8px; padding: 4px 16px 12px; overflow-x: auto; scrollbar-width: none; }
+.sugestoes::-webkit-scrollbar, .datas-rapidas::-webkit-scrollbar { display: none; }
+.sug { flex: none; padding: 7px 12px; border-radius: 999px; background: var(--fill); font-size: 14px; font-weight: 700; color: var(--txt); white-space: nowrap; }
+.sug span { color: var(--sec); font-weight: 600; }
+.sug.on { background: var(--acc-forte); color: #fff; }
+.sug.on span { color: rgba(255,255,255,.8); }
+.calc { padding: 0 16px; font-size: 15px; font-weight: 800; color: var(--acc); text-align: right; font-variant-numeric: tabular-nums; }
+.calc:empty { display: none; }
 .chips { display: flex; background: var(--fill); border-radius: 999px; padding: 2px; }
 .chips button { min-width: 36px; padding: 5px 10px; border-radius: 999px; font-size: 13px; font-weight: 700; color: var(--sec); text-align: center; }
 .chips .on { background: var(--seg-on); color: var(--txt); box-shadow: 0 1px 3px rgba(0,0,0,.12); }
@@ -1777,6 +1786,12 @@ function abrir(c) {
   el.className = '';
   el.innerHTML = '<div class="fundo" data-a="fechar"></div>' + (c.tipo === 'acoes' ? vAcoes(c) : vFolha(c));
   travar();
+  // por baixo da data: Hoje, Ontem, Anteontem; por baixo do valor: o resultado de uma conta (ex.: 12+3,5)
+  const fd = el.querySelector('#f-data');
+  if (fd) fd.closest('.linha').insertAdjacentHTML('afterend', `<div class="datas-rapidas">${['Hoje', 'Ontem', 'Anteontem'].map((t, i) =>
+    `<button class="sug${fd.value === isoDe(diaDe(hoje()) - i) ? ' on' : ''}" data-a="data-rapida" data-id="${i}">${t}</button>`).join('')}</div>`);
+  const fv = el.querySelector('#f-valor.valor-grande, #f-pago');
+  if (fv) fv.closest('.linha').insertAdjacentHTML('afterend', '<div class="calc" id="f-calc" aria-live="polite"></div>');
   const foco = el.querySelector('[autofocus]');
   if (foco) { foco.focus(); if (foco.value) foco.select(); }
   c.depois?.();
@@ -1908,6 +1923,22 @@ function registarValor(c, v, data, h = null) {
   ordenarHist(c);
 }
 
+/**
+ * Atalhos para escrever menos: as descrições que mais se repetem neste item (ou, num item novo, em todos do mesmo
+ * tipo), com o último valor usado. Tocar numa preenche a descrição (e o valor, se ainda estiver vazio).
+ */
+function sugestoesMov(f, tipo) {
+  const vistas = new Map();
+  const juntar = movs => { for (const m of [...movs].sort((a, b) => a.data < b.data ? 1 : -1)) if (m.desc) {
+    const k = norm(m.desc), x = vistas.get(k);
+    if (x) x.n++; else vistas.set(k, { desc: m.desc, v: Math.abs(m.valor), n: 1 });
+  } };
+  juntar(f.movimentos);
+  if (vistas.size < 4) juntar(gruposDe(tipo).flatMap(g => g.fichas.flatMap(x => x.movimentos)).filter(m => !f.movimentos.includes(m)));
+  const top = [...vistas.values()].sort((a, b) => b.n - a.n).slice(0, 8);
+  return top.length ? `<div class="sugestoes" role="group" aria-label="Sugestões">${top.map(x =>
+    `<button class="sug" data-a="sug" data-desc="${esc(x.desc)}" data-v="${x.v}">${esc(x.desc)} <span>${esc(numero(x.v))}</span></button>`).join('')}</div>` : '';
+}
 function folhaMov(movId) {
   const [g, f] = acharFicha(ui.ficha[ui.tab]);
   const m = f.movimentos.find(m => m.id === movId), div = g.tipo === 'dividas';
@@ -1924,6 +1955,7 @@ function folhaMov(movId) {
       <div class="cartao">
         <div class="linha campo-val"><input id="f-valor" class="valor-grande" inputmode="decimal" placeholder="0,00" value="${m ? numero(m.valor) : ''}" autocomplete="off" autofocus><span>€</span></div>
         <div class="linha"><input id="f-desc" placeholder="Descrição" value="${esc(m?.desc)}" autocomplete="off"></div>
+        ${m ? '' : sugestoesMov(f, g.tipo)}
         <label class="linha"><span class="txt">Data</span><input type="date" id="f-data" value="${m?.data || hoje()}"></label>
         ${div ? '' : `<label class="linha"><span class="txt">Tipo</span><select id="f-tipo"><option value="">Automático${m ? ` (${esc(nomeTipo(tipoDe({ ...m, cat: '' }, f)))})` : ''}</option>${db.categorias.map(c =>
           `<option value="${c.id}"${c.id === m?.cat ? ' selected' : ''}>${esc(c.nome)}</option>`).join('')}</select></label>`}
@@ -1936,6 +1968,7 @@ function folhaMov(movId) {
     extra: (m && div && !m.pagoDe ? (m.pago && f.movimentos.some(x => x.id === m.pago)
         ? `<section class="cartao"><button class="linha acao" data-a="desmarcar-pago" data-id="${m.id}">${avatarIcone(ic.repor)}Desmarcar como pago</button></section>`
         : `<section class="cartao"><button class="linha acao" data-a="marcar-pago" data-id="${m.id}">${avatarIcone(ic.certo)}Marcar como pago</button></section>`) : '') +
+      (m && !m.partilha && !m.gasto && !m.pagoPor && !m.pagoDe ? `<section class="cartao"><button class="linha acao" data-a="repetir-mov" data-id="${m.id}">${avatarIcone(ic.repetir)}Repetir hoje${m.conta ? ` (sai outra vez de ${esc(db.contas.find(c => c.id === m.conta)?.nome || 'a conta')})` : ''}</button></section>` : '') +
       (m ? btnApagar('apagar-mov', m.id, 'Apagar movimento') : ''),
     depois: ajudaSinal,
     guardar: () => {
@@ -2797,6 +2830,27 @@ document.addEventListener('click', e => {
     case 'ver-tipo': folhaTipo(id, b.dataset.de, b.dataset.ate, b.dataset.texto || ui.gPer?.titulo || ''); return;
     case 'g-modo': ui.gModo = id; ui.gAncora = null; gravarPref('gModo', id); render(); return; // cada modo começa no período de hoje
     case 'ver-mes-es': folhaEntrouSaiu(id); return;
+    case 'data-rapida': {
+      const d = $('#f-data');
+      if (d) { d.value = isoDe(diaDe(hoje()) - +id); d.dispatchEvent(new Event('input', { bubbles: true })); }
+      return;
+    }
+    case 'sug': {
+      const d = $('#f-desc'), v = $('#f-valor');
+      if (d) d.value = b.dataset.desc;
+      if (v && !v.value.trim()) v.value = numero(+b.dataset.v);
+      document.querySelectorAll('.sugestoes .sug').forEach(x => x.classList.toggle('on', x === b));
+      ajudaSinal(); return;
+    }
+    case 'repetir-mov': { // o mesmo movimento, com a data de hoje (e na mesma conta)
+      const [, f] = naFicha(), m = f?.movimentos.find(x => x.id === id);
+      if (!m) return;
+      const desfaz = pontoDeRetorno(), novo = { id: uid(), valor: m.valor, desc: m.desc, data: hoje(), ...(m.cat ? { cat: m.cat } : {}) };
+      const c = m.conta && db.contas.find(x => x.id === m.conta);
+      if (c) ligarNova(novo, c, m.descontado || m.valor);
+      f.movimentos.push(novo);
+      guardar(); fechar(); render(); toast(`${m.desc || f.nome} repetido hoje`, desfaz); return;
+    }
     case 'g-nav': if (id) { ui.gAncora = id; render(); } return;
     case 'abrir-mov': // abre o item e logo a folha do movimento
       irPara(b.dataset.tipo); ui.ficha[ui.tab] = id; ui.anim = 'entra';
@@ -3023,6 +3077,9 @@ document.addEventListener('click', e => {
       }
       const fichas = gruposDe(id).flatMap(g => g.fichas);
       if (!fichas.length) { irPara(id); render(); scrollTo(0, 0); toast(id === 'dividas' ? 'Adiciona primeiro uma pessoa' : 'Adiciona primeiro um item'); return; }
+      // os usados há menos tempo primeiro (o último movimento mais recente), para escolher sem procurar
+      const ultimo = f => f.movimentos.reduce((d, m) => m.data > d ? m.data : d, '');
+      fichas.sort((a, b) => ultimo(b).localeCompare(ultimo(a)));
       abrir({ tipo: 'acoes', grelha: true, titulo: id === 'dividas' ? 'Movimento de' : 'Gasto em', botoes: fichas.map(f => ({ texto: f.nome, fn: ir(id, f.id, folhaMov) })) });
       return;
     }
@@ -3105,6 +3162,11 @@ document.addEventListener('input', e => {
   const t = e.target;
   if (t.id === 'v-conta') { t.style.width = larguraValor(t.value); return; }
   if (t.closest?.('#camada')) {
+    if (t.matches('#f-valor, #f-pago') && $('#f-calc')) {
+      const v = lerValor(t.value), conta = /\d\s*[+\-−]\s*\d/.test(t.value);
+      $('#f-calc').textContent = conta && v !== null ? `= ${euro(v)}` : '';
+    }
+    if (t.id === 'f-data') document.querySelectorAll('.datas-rapidas .sug').forEach((x, i) => x.classList.toggle('on', t.value === isoDe(diaDe(hoje()) - i)));
     if (t.id === 'f-pesq') { $('#f-res').innerHTML = resultadosPesquisa(t.value); return; }
     if (t.classList.contains('parte')) t.dataset.manual = t.value.trim() || t === document.activeElement ? '1' : '';
     if ((t.matches('.parte, #f-pago') || t.id === 'f-conta') && $('#f-soma')) somaPartilha();
