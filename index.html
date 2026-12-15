@@ -3035,9 +3035,12 @@ function colarAtalho() {
 // Ao abrir a app (ou ao voltar a ela depois de um minuto), pergunta se há movimentos do atalho para juntar.
 // Os Ficheiros só abrem depois de um toque, por isso é uma pergunta com o botão "Escolher atalho.txt".
 let escondidaDesde = 0;
+/** iPhone ou iPad (o iPad apresenta-se como Mac, mas tem ecrã tátil): onde o atalho corre. */
+const eIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
 function perguntarAtalho() {
   const vazio = !db.contas.length && db.grupos.every(g => !g.fichas.length);
-  if (camada || vazio || lerPref('perguntarAtalho', '1') !== '1') return;
+  // no Mac não se pergunta: o atalho corre no iPhone, e o que ele junta chega ao Mac pela sincronização
+  if (camada || vazio || !eIOS() || lerPref('perguntarAtalho', '1') !== '1') return;
   acoes('Juntar os movimentos do atalho?', [
     { texto: 'Escolher atalho.txt', fn: ficheiroAtalho },
     { texto: 'Colar o que o atalho copiou', fn: colarAtalho },
