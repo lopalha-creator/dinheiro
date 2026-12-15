@@ -2739,8 +2739,11 @@ async function decifrar(texto, senha) {
   return JSON.parse(await descomprimir(new Uint8Array(bytes), p.gz));
 }
 async function gh(caminho, o = {}, token = lerPref('syncToken', '')) {
-  const r = await fetch('https://api.github.com' + caminho, { ...o, cache: 'no-store',
-    headers: { Accept: 'application/vnd.github+json', Authorization: 'Bearer ' + token, ...(o.body ? { 'Content-Type': 'application/json' } : {}) } });
+  let r;
+  try {
+    r = await fetch('https://api.github.com' + caminho, { ...o, cache: 'no-store',
+      headers: { Accept: 'application/vnd.github+json', Authorization: 'Bearer ' + token, ...(o.body ? { 'Content-Type': 'application/json' } : {}) } });
+  } catch { throw new Error('não foi possível falar com o GitHub (rede?)'); }
   if (r.status === 401) throw new Error('O código do GitHub não é válido (ou expirou)');
   if (r.status === 403 || r.status === 404) throw new Error('O código do GitHub não tem acesso aos gists');
   if (!r.ok) throw new Error(`O GitHub respondeu com erro ${r.status}`);
@@ -2768,10 +2771,12 @@ function textoSync() {
   if (sync.estado === 'a-ver') return 'A verificar…';
   if (sync.erro) return 'Erro: ' + sync.erro;
   if (!navigator.onLine) return 'Sem rede: envia quando voltar';
-  const em = lerPref('syncVisto', '');
+  const em = lerPref('syncVisto', ''), ver = lerPref('syncVerificado', '');
   if (!em) return 'Ainda não sincronizado';
-  const min = Math.round((Date.now() - Date.parse(em)) / 60000);
-  return `Sincronizado ${min < 1 ? 'agora mesmo' : min < 60 ? `há ${min} min` : min < 1440 ? `há ${Math.round(min / 60)} h` : 'a ' + dataCurta(em.slice(0, 10))}`;
+  const ha = t => { const min = Math.round((Date.now() - Date.parse(t)) / 60000);
+    return min < 1 ? 'agora mesmo' : min < 60 ? `há ${min} min` : min < 1440 ? `há ${Math.round(min / 60)} h` : 'a ' + dataCurta(t.slice(0, 10)); };
+  // verificado: a última vez que se foi ver o outro aparelho; mudança: a última vez que os dados passaram de um para o outro
+  return ver && ver > em ? `Verificado ${ha(ver)} · última mudança ${ha(em)}` : `Sincronizado ${ha(em)}`;
 }
 /** Chamado a cada guardar(): marca que há mudanças por enviar e envia uns segundos depois (juntando várias). */
 function mudouParaSync() {
@@ -2799,20 +2804,25 @@ function conflitoSync(rem) {
   ] });
 }
 /** Vai ver se o outro aparelho mudou alguma coisa; se só este mudou, envia. */
-async function puxar() {
-  if (!syncLigada() || !navigator.onLine || sync.aEnviar || sync.aVer) return;
+async function puxar(manual = false) {
+  if (!syncLigada() || sync.aEnviar || sync.aVer) return;
+  if (!navigator.onLine) { if (manual) toast('Sem rede: sincroniza quando voltar'); estadoSync(''); return; }
   sync.aVer = true; estadoSync('a-ver');
   try {
     const g = await gh('/gists/' + lerPref('syncGist', ''));
     const txt = await conteudoGist(g.files['dinheiro.json']);
     const rem = txt && await decifrar(txt, lerPref('syncSenha', ''));
-    sync.aVer = false;
+    sync.aVer = false; gravarPref('syncVerificado', new Date().toISOString());
+    // uma folha aberta (o que se está a escrever) adia a mudança; a das Definições não, que é de onde se sincroniza
+    const livre = !camada || camada.def;
     if (rem && rem.em > lerPref('syncVisto', '')) {
-      if (lerPref('syncSujo', '')) conflitoSync(rem);
-      else if (!camada) aplicarRemoto(rem);
-    } else if (lerPref('syncSujo', '') || !rem) await enviar();
+      if (livre && camada) fechar();
+      if (lerPref('syncSujo', '')) setTimeout(() => conflitoSync(rem), camada ? 300 : 0);
+      else if (livre) aplicarRemoto(rem);
+    } else if (lerPref('syncSujo', '') || !rem) { await enviar(); if (manual && !sync.erro) toast('Enviado para os outros aparelhos'); }
+    else if (manual) toast('Está tudo sincronizado');
     estadoSync('');
-  } catch (e) { sync.aVer = false; estadoSync('', e.message); }
+  } catch (e) { sync.aVer = false; estadoSync('', e.message); if (manual) toast('Não sincronizou: ' + e.message); }
 }
 /** Envia os dados deste aparelho (cifrados) e o resumo para o widget. Com «forcar», mesmo que o outro tenha mudado. */
 async function enviar(forcar = false) {
@@ -2828,7 +2838,7 @@ async function enviar(forcar = false) {
     const em = new Date().toISOString();
     const conteudo = await cifrar({ em, db }, lerPref('syncSenha', ''));
     await gh('/gists/' + id, { method: 'PATCH', body: JSON.stringify({ files: { 'dinheiro.json': { content: conteudo }, 'resumo.json': { content: JSON.stringify(resumoWidget(), null, 1) } } }) });
-    gravarPref('syncVisto', em); gravarPref('syncSujo', '');
+    gravarPref('syncVisto', em); gravarPref('syncSujo', ''); gravarPref('syncVerificado', em);
     sync.aEnviar = false; estadoSync('');
   } catch (e) { sync.aEnviar = false; estadoSync('', e.message); }
 }
@@ -3190,7 +3200,7 @@ document.addEventListener('click', e => {
     case 'todos-movs': folhaTodos(); return;
     case 'def': folhaDef(id); return;
     case 'sync-ligar': folhaSync(); return;
-    case 'sync-agora': puxar(); return;
+    case 'sync-agora': puxar(true); return;
     case 'copiar-widget':
       navigator.clipboard.writeText(codigoWidget(id || 'resumo')).then(() => toast('Código copiado: cola-o no Scriptable'), () => toast('Não foi possível copiar'));
       return;
