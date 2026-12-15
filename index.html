@@ -468,6 +468,7 @@ function carregar() {
 }
 function guardar() {
   try { localStorage.setItem(CHAVE, JSON.stringify(db)); } catch { toast('Não foi possível guardar'); }
+  mudouParaSync();
 }
 
 /**
@@ -2670,6 +2671,228 @@ function nomesAtalho(tipo) {
 }
 
 const URL_ATALHO = 'https://raw.githubusercontent.com/lopalha-creator/dinheiro/main/atalho/Dinheiro.shortcut';
+/* ---------- sincronização entre aparelhos (iPhone ↔ Mac) e resumo para o widget ---------- */
+/*
+ * Os dados vão cifrados (AES-GCM, com uma chave tirada da palavra-passe por PBKDF2) para um gist secreto da conta
+ * GitHub de quem usa a app: nem o GitHub os consegue ler. Ao lado vai um resumo só com totais (resumo.json), sem
+ * movimentos nem nomes, que o widget do Scriptable lê. Envia-se pouco depois de cada mudança; recebe-se ao abrir a
+ * app, ao voltar a ela e de minuto a minuto com ela à vista. Se os dois aparelhos mudaram, pergunta qual fica.
+ */
+const SYNC_DESC = 'Dinheiro (sincronização cifrada)';
+// var e function (não const): guardar() pode correr antes de o código chegar aqui, logo ao abrir
+var sync = { estado: '', erro: '', aEnviar: false, espera: null };
+function syncLigada() { return !!(lerPref('syncToken', '') && lerPref('syncSenha', '') && lerPref('syncGist', '')); }
+const paraB64 = bytes => { let t = ''; const b = new Uint8Array(bytes); for (let i = 0; i < b.length; i += 0x8000) t += String.fromCharCode(...b.subarray(i, i + 0x8000)); return btoa(t); };
+const deB64 = t => Uint8Array.from(atob(t), c => c.charCodeAt(0));
+async function comprimir(texto) {
+  if (!window.CompressionStream) return new TextEncoder().encode(texto);
+  return new Uint8Array(await new Response(new Blob([texto]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer());
+}
+async function descomprimir(bytes, gz) {
+  if (!gz) return new TextDecoder().decode(bytes);
+  return new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).text();
+}
+async function chaveDe(senha, sal) {
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(senha), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', salt: sal, iterations: 210000, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+async function cifrar(obj, senha) {
+  const sal = crypto.getRandomValues(new Uint8Array(16)), iv = crypto.getRandomValues(new Uint8Array(12));
+  const dados = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await chaveDe(senha, sal), await comprimir(JSON.stringify(obj)));
+  return JSON.stringify({ v: 1, gz: !!window.CompressionStream, sal: paraB64(sal), iv: paraB64(iv), dados: paraB64(dados) });
+}
+async function decifrar(texto, senha) {
+  const p = JSON.parse(texto);
+  let bytes;
+  try { bytes = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: deB64(p.iv) }, await chaveDe(senha, deB64(p.sal)), deB64(p.dados)); }
+  catch { throw new Error('A palavra-passe não abre os dados sincronizados'); }
+  return JSON.parse(await descomprimir(new Uint8Array(bytes), p.gz));
+}
+async function gh(caminho, o = {}, token = lerPref('syncToken', '')) {
+  const r = await fetch('https://api.github.com' + caminho, { ...o, cache: 'no-store',
+    headers: { Accept: 'application/vnd.github+json', Authorization: 'Bearer ' + token, ...(o.body ? { 'Content-Type': 'application/json' } : {}) } });
+  if (r.status === 401) throw new Error('O código do GitHub não é válido (ou expirou)');
+  if (r.status === 403 || r.status === 404) throw new Error('O código do GitHub não tem acesso aos gists');
+  if (!r.ok) throw new Error(`O GitHub respondeu com erro ${r.status}`);
+  return r.json();
+}
+const conteudoGist = async f => !f ? null : f.truncated ? (await fetch(f.raw_url, { cache: 'no-store' })).text() : f.content;
+/** Só totais, para o widget: nada de movimentos, nomes ou contas. */
+function resumoWidget() {
+  const k = mesAtual(), ts = gruposDe('dividas').flatMap(g => g.fichas).map(totalFicha);
+  const gasto = movGastos().reduce((t, m) => t + (m.data.startsWith(k) ? m.valor : 0), 0);
+  return {
+    em: new Date().toISOString(), mes: maiuscula(MESES_LONGOS[+k.slice(5) - 1]), totalContas: totalContas(), gastoMes: gasto,
+    gastoHoje: movGastos().reduce((t, m) => t + (m.data === hoje() ? m.valor : 0), 0), orcamento: db.orcamento || 0,
+    devemTe: ts.filter(t => t > 0).reduce((a, b) => a + b, 0), deves: -ts.filter(t => t < 0).reduce((a, b) => a + b, 0),
+  };
+}
+function estadoSync(estado, erro = '') {
+  sync.estado = estado; sync.erro = erro;
+  const el = $('#sync-estado');
+  if (el) el.textContent = textoSync();
+}
+function textoSync() {
+  if (sync.estado === 'a-enviar') return 'A enviar…';
+  if (sync.estado === 'a-ver') return 'A verificar…';
+  if (sync.erro) return 'Erro: ' + sync.erro;
+  if (!navigator.onLine) return 'Sem rede: envia quando voltar';
+  const em = lerPref('syncVisto', '');
+  if (!em) return 'Ainda não sincronizado';
+  const min = Math.round((Date.now() - Date.parse(em)) / 60000);
+  return `Sincronizado ${min < 1 ? 'agora mesmo' : min < 60 ? `há ${min} min` : min < 1440 ? `há ${Math.round(min / 60)} h` : 'a ' + dataCurta(em.slice(0, 10))}`;
+}
+/** Chamado a cada guardar(): marca que há mudanças por enviar e envia uns segundos depois (juntando várias). */
+function mudouParaSync() {
+  if (!sync || !syncLigada() || sync.aplicando) return;
+  gravarPref('syncSujo', '1');
+  clearTimeout(sync.espera);
+  sync.espera = setTimeout(() => enviar(), 3000);
+}
+/** Os dados do outro aparelho passam a ser os deste (sem os voltar a enviar). */
+function aplicarRemoto(rem) {
+  sync.aplicando = true;
+  db = migrar(rem.db);
+  try { localStorage.setItem(CHAVE, JSON.stringify(db)); } catch {}
+  sync.aplicando = false;
+  gravarPref('syncVisto', rem.em); gravarPref('syncSujo', '');
+  ui.ficha = { contas: null, dividas: null, gastos: null };
+  render();
+  toast('Atualizado com o outro aparelho');
+}
+function conflitoSync(rem) {
+  if (camada) return; // pergunta-se quando não houver nada aberto
+  abrir({ tipo: 'acoes', titulo: `Mudaste coisas neste aparelho e noutro (o outro ${new Date(rem.em).toLocaleString('pt-PT', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}). Com quais ficas?`, botoes: [
+    { texto: 'Com as deste aparelho', fn: () => { setTimeout(() => enviar(true)); } },
+    { texto: 'Com as do outro aparelho', fn: () => { setTimeout(() => aplicarRemoto(rem)); } },
+  ] });
+}
+/** Vai ver se o outro aparelho mudou alguma coisa; se só este mudou, envia. */
+async function puxar() {
+  if (!syncLigada() || !navigator.onLine || sync.aEnviar || sync.aVer) return;
+  sync.aVer = true; estadoSync('a-ver');
+  try {
+    const g = await gh('/gists/' + lerPref('syncGist', ''));
+    const txt = await conteudoGist(g.files['dinheiro.json']);
+    const rem = txt && await decifrar(txt, lerPref('syncSenha', ''));
+    sync.aVer = false;
+    if (rem && rem.em > lerPref('syncVisto', '')) {
+      if (lerPref('syncSujo', '')) conflitoSync(rem);
+      else if (!camada) aplicarRemoto(rem);
+    } else if (lerPref('syncSujo', '') || !rem) await enviar();
+    estadoSync('');
+  } catch (e) { sync.aVer = false; estadoSync('', e.message); }
+}
+/** Envia os dados deste aparelho (cifrados) e o resumo para o widget. Com «forcar», mesmo que o outro tenha mudado. */
+async function enviar(forcar = false) {
+  if (!syncLigada() || !navigator.onLine) { estadoSync(''); return; }
+  if (sync.aEnviar) { clearTimeout(sync.espera); sync.espera = setTimeout(() => enviar(forcar), 2000); return; }
+  sync.aEnviar = true; estadoSync('a-enviar');
+  try {
+    const id = lerPref('syncGist', '');
+    if (!forcar) { // antes de escrever por cima, ver se o outro aparelho mudou entretanto
+      const rem = await conteudoGist((await gh('/gists/' + id)).files['dinheiro.json']).then(t => t && decifrar(t, lerPref('syncSenha', '')));
+      if (rem && rem.em > lerPref('syncVisto', '')) { sync.aEnviar = false; estadoSync(''); conflitoSync(rem); return; }
+    }
+    const em = new Date().toISOString();
+    const conteudo = await cifrar({ em, db }, lerPref('syncSenha', ''));
+    await gh('/gists/' + id, { method: 'PATCH', body: JSON.stringify({ files: { 'dinheiro.json': { content: conteudo }, 'resumo.json': { content: JSON.stringify(resumoWidget(), null, 1) } } }) });
+    gravarPref('syncVisto', em); gravarPref('syncSujo', '');
+    sync.aEnviar = false; estadoSync('');
+  } catch (e) { sync.aEnviar = false; estadoSync('', e.message); }
+}
+/** Ligar: com o código do GitHub e a palavra-passe. Encontra o gist de outro aparelho, ou cria um. */
+function folhaSync() {
+  abrir({
+    tipo: 'folha', titulo: 'Sincronizar aparelhos', ok: 'Ligar',
+    corpo: `<p class="texto">Usa o <b>mesmo código e a mesma palavra-passe</b> no iPhone e no Mac. Os dados vão cifrados com a palavra-passe: sem ela, ninguém (nem o GitHub) os lê. Se a esqueceres, os dados sincronizados não se recuperam, mas os deste aparelho ficam.</p>
+      <div class="cartao">
+        <div class="linha"><input id="f-token" placeholder="Código do GitHub (ghp_…)" autocomplete="off" autocapitalize="off" spellcheck="false" value="${esc(lerPref('syncToken', ''))}"></div>
+        <div class="linha"><input id="f-senha" type="password" placeholder="Palavra-passe (a mesma nos aparelhos)" autocomplete="new-password"></div>
+      </div>
+      <details class="cartao"><summary class="linha opcao">${avatarIcone(ic.sino)}<span class="txt">Como criar o código do GitHub</span><span class="chev">${ic.voltar}</span></summary>
+        <p class="texto">1. Abre <b>github.com/settings/tokens</b> (com a tua conta).<br>2. <b>Generate new token → Generate new token (classic)</b>.<br>3. Em Note escreve «Dinheiro»; em Expiration escolhe <b>No expiration</b>.<br>4. Marca só a caixa <b>gist</b>.<br>5. <b>Generate token</b> e copia o código (começa por ghp_). Cola-o aqui.</p></details>
+      <p class="rodape" id="f-ajuda" aria-live="polite"></p>`,
+    guardar: () => { ligarSync(); return false; },
+  });
+}
+async function ligarSync() {
+  const token = $('#f-token').value.trim(), senha = $('#f-senha').value, aj = $('#f-ajuda');
+  if (!token) return erro('#f-token');
+  if (senha.length < 6) { aj.textContent = 'A palavra-passe tem de ter pelo menos 6 caracteres.'; return erro('#f-senha'); }
+  aj.textContent = 'A ligar…';
+  try {
+    const lista = await gh('/gists?per_page=100', {}, token), g = lista.find(x => x.description === SYNC_DESC);
+    let rem = null;
+    if (g) {
+      const txt = await conteudoGist((await gh('/gists/' + g.id, {}, token)).files['dinheiro.json']);
+      rem = txt && await decifrar(txt, senha);
+    }
+    const id = g ? g.id : (await gh('/gists', { method: 'POST', body: JSON.stringify({ description: SYNC_DESC, public: false,
+      files: { 'dinheiro.json': { content: '{}' }, 'resumo.json': { content: '{}' } } }) }, token)).id;
+    gravarPref('syncToken', token); gravarPref('syncSenha', senha); gravarPref('syncGist', id); gravarPref('syncVisto', '');
+    const temAqui = db.contas.length || db.grupos.some(x => x.fichas.length);
+    fechar();
+    if (rem && temAqui) {
+      setTimeout(() => abrir({ tipo: 'acoes', titulo: 'Já há dados de outro aparelho. Com quais ficas nos dois?', botoes: [
+        { texto: 'Com os do outro aparelho', fn: () => setTimeout(() => aplicarRemoto(rem)) },
+        { texto: 'Com os deste aparelho', fn: () => setTimeout(() => enviar(true)) },
+      ] }), 300);
+    } else if (rem) aplicarRemoto(rem);
+    else { await enviar(true); toast('Sincronização ligada'); }
+    render();
+  } catch (e) { aj.textContent = e.message; }
+}
+/** O programa do widget para o Scriptable, já com o endereço do resumo deste utilizador. */
+function codigoWidget() {
+  return `// Dinheiro: widget para o Scriptable. Mostra só totais (o resumo que a app sincroniza), sem movimentos.
+const GIST = '${lerPref('syncGist', '')}';
+const euro = c => (c / 100).toLocaleString('pt-PT', { style: 'currency', currency: 'EUR' });
+async function resumo() {
+  try {
+    const r = new Request('https://api.github.com/gists/' + GIST);
+    r.headers = { Accept: 'application/vnd.github+json' };
+    const d = JSON.parse((await r.loadJSON()).files['resumo.json'].content);
+    if (d.em) Keychain.set('dinheiro-resumo', JSON.stringify(d));
+    return d;
+  } catch (e) {
+    return Keychain.contains('dinheiro-resumo') ? JSON.parse(Keychain.get('dinheiro-resumo')) : null;
+  }
+}
+function barra(q, largura) {
+  const c = new DrawContext();
+  c.size = new Size(largura, 6); c.opaque = false; c.respectScreenScale = true;
+  const fundo = new Path(); fundo.addRoundedRect(new Rect(0, 0, largura, 6), 3, 3);
+  c.addPath(fundo); c.setFillColor(new Color('#ffffff', 0.3)); c.fillPath();
+  const cheio = new Path(); cheio.addRoundedRect(new Rect(0, 0, Math.max(6, Math.min(1, q) * largura), 6), 3, 3);
+  c.addPath(cheio); c.setFillColor(q > 1 ? new Color('#ff8a8f') : Color.white()); c.fillPath();
+  return c.getImage();
+}
+const d = await resumo(), pequeno = config.widgetFamily === 'small';
+const w = new ListWidget();
+const g = new LinearGradient(); g.colors = [new Color('#3d63ff'), new Color('#7b4dff')]; g.locations = [0, 1];
+w.backgroundGradient = g; w.setPadding(14, 16, 14, 16);
+const texto = (t, tam, peso, alfa = 1) => { const x = w.addText(t); x.font = peso === 'b' ? Font.boldRoundedSystemFont(tam) : Font.semiboldSystemFont(tam); x.textColor = new Color('#ffffff', alfa); x.minimumScaleFactor = 0.6; x.lineLimit = 1; return x; };
+texto('Dinheiro', 12, 's', 0.8);
+if (!d || !d.em) {
+  w.addSpacer(6); texto('Abre a app no iPhone para sincronizar.', 13, 's');
+} else {
+  w.addSpacer(2);
+  texto(euro(d.totalContas), pequeno ? 24 : 30, 'b');
+  texto('nas contas', 11, 's', 0.75);
+  w.addSpacer();
+  texto(d.mes + ': ' + euro(d.gastoMes) + (d.orcamento && !pequeno ? ' de ' + euro(d.orcamento) : ''), 12, 's');
+  if (d.orcamento) { w.addSpacer(4); const i = w.addImage(barra(d.gastoMes / d.orcamento, pequeno ? 120 : 280)); i.imageSize = new Size(pequeno ? 120 : 280, 6); }
+  if (!pequeno) { w.addSpacer(4); texto('Hoje ' + euro(d.gastoHoje) + '  ·  Devem-te ' + euro(d.devemTe) + (d.deves ? '  ·  Deves ' + euro(d.deves) : ''), 11, 's', 0.85); }
+  w.addSpacer(4);
+  const h = new Date(d.em);
+  texto('atualizado ' + h.toLocaleDateString('pt-PT', { day: 'numeric', month: 'short' }) + ' ' + h.toLocaleTimeString('pt-PT', { hour: '2-digit', minute: '2-digit' }), 9, 's', 0.6);
+}
+w.refreshAfterDate = new Date(Date.now() + 20 * 60 * 1000);
+if (config.runsInWidget) Script.setWidget(w); else await w.presentMedium();
+Script.complete();
+`;
+}
 const COMANDO_MAC = `cd ~/Downloads && curl -fsSL -o Dinheiro.shortcut ${URL_ATALHO} && shortcuts sign -m anyone -i Dinheiro.shortcut -o Dinheiro-assinado.shortcut && open Dinheiro-assinado.shortcut`;
 
 /** A cópia de segurança faz falta: nunca houve, ou a última tem mais de 30 dias (e já há dados). */
@@ -2698,6 +2921,14 @@ function vDefinicoes() {
       ${opcao('exportar', ic.partilhar, 'Exportar em texto')}
       ${opcao('repor', ic.repor, 'Repor de um ficheiro')}
       ${opcao('colar', ic.colar, 'Repor colando texto')}</section>
+    <section class="cartao">${cabCartao('Sincronizar e widget')}${syncLigada()
+      ? `<p class="texto"><span id="sync-estado">${esc(textoSync())}</span>. Os outros aparelhos (Mac, iPad) com o mesmo código e palavra-passe ficam iguais a este.</p>
+        ${opcao('sync-agora', ic.atualizar, 'Sincronizar agora')}
+        ${opcao('copiar-widget', ic.colar, 'Copiar o código do widget', 'para colar no Scriptable')}
+        <details><summary class="linha opcao">${avatarIcone(ic.sino)}<span class="txt">Como pôr o widget</span><span class="chev">${ic.voltar}</span></summary>
+          <p class="texto">1. Instala a app <b>Scriptable</b> (grátis, App Store).<br>2. Aqui, toca em <b>Copiar o código do widget</b>.<br>3. No Scriptable, toca em <b>+</b>, cola o código e dá-lhe o nome «Dinheiro».<br>4. No ecrã principal, mantém o dedo, toca em <b>+</b>, escolhe <b>Scriptable</b> (pequeno ou médio) e adiciona.<br>5. Toca no widget sem o largar, <b>Editar widget</b> → Script: <b>Dinheiro</b>.</p></details>
+        ${opcao('sync-desligar', ic.lixo, 'Desligar a sincronização neste aparelho')}`
+      : `<p class="texto">Mantém o iPhone e o Mac iguais e alimenta o widget do ecrã principal. Os dados vão cifrados para a tua conta GitHub.</p>${opcao('sync-ligar', ic.atualizar, 'Ligar a sincronização')}`}</section>
     <section class="cartao">${cabCartao('Tipos de gastos')}${db.categorias.map(c => linha(c.nome, '', { a: 'tipo-def', id: c.id, avatar: avatar(c.nome, slotTipo(c.id)) })).join('')}
       ${btnAdicionar('novo-tipo', 'Novo tipo')}</section>
     <section class="cartao">${cabCartao('Atalho do iPhone')}<p class="texto">Última importação: ${quando}.</p>
@@ -2851,6 +3082,17 @@ document.addEventListener('click', e => {
     case 'g-modo': ui.gModo = id; ui.gAncora = null; gravarPref('gModo', id); render(); return; // cada modo começa no período de hoje
     case 'ver-mes-es': folhaEntrouSaiu(id); return;
     case 'todos-movs': folhaTodos(); return;
+    case 'sync-ligar': folhaSync(); return;
+    case 'sync-agora': puxar(); return;
+    case 'copiar-widget':
+      navigator.clipboard.writeText(codigoWidget()).then(() => toast('Código copiado: cola-o no Scriptable'), () => toast('Não foi possível copiar'));
+      return;
+    case 'sync-desligar':
+      acoes('Desligar a sincronização neste aparelho?', [{ texto: 'Desligar (os dados ficam aqui)', perigo: true, fn: () => {
+        for (const k of ['syncToken', 'syncSenha', 'syncGist', 'syncVisto', 'syncSujo']) gravarPref(k, '');
+        toast('Sincronização desligada');
+      } }]);
+      return;
     case 'g-tipos-todos': ui.gTiposTodos = !ui.gTiposTodos; render(); return;
     case 'pedir': { // a mensagem para pedir o que a pessoa deve, com a conta (desde o último 0)
       const [, f] = naFicha(), t = totalFicha(f), d = desdeSaldado(f);
@@ -3298,6 +3540,9 @@ if (fixasAoAbrir) toast(`${fixasAoAbrir === 1 ? 'Lançada 1 despesa fixa' : `Lan
 if (!location.hash.startsWith('#atalho=')) setTimeout(perguntarAtalho, 400); // com um link, o movimento que entra fica à vista
 lerLinkAtalho();
 navigator.storage?.persist?.();
+setTimeout(puxar, 1200);
+addEventListener('online', () => puxar());
+setInterval(() => { if (document.visibilityState === 'visible') puxar(); }, 60000);
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).catch(() => {});
 
 // O iPhone deixa a app aberta em segundo plano e, ao voltar, mostra a página antiga sem a recarregar.
@@ -3310,6 +3555,7 @@ paginaNoServidor().then(v => { versaoAberta = v; });
 document.addEventListener('click', () => { toques++; }, true);
 document.addEventListener('visibilitychange', async () => {
   if (document.visibilityState !== 'visible') return;
+  puxar();
   // a app pode ficar aberta de um dia para o outro: as despesas fixas que chegaram ao dia entram ao voltar
   const n = lancarFixas();
   if (n) { guardar(); if (!camada) render(); toast(`${n === 1 ? 'Lançada 1 despesa fixa' : `Lançadas ${n} despesas fixas`} em Gastos`); }
