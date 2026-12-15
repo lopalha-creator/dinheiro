@@ -2751,14 +2751,25 @@ async function gh(caminho, o = {}, token = lerPref('syncToken', '')) {
 }
 const conteudoGist = async f => !f ? null : f.truncated ? (await fetch(f.raw_url, { cache: 'no-store' })).text() : f.content;
 /** Para os widgets: totais e o saldo de cada conta; nada de movimentos, pessoas ou descrições. */
+/** As contas que aparecem nos widgets (escolhidas em Definições; por omissão, todas). */
+const contasWidget = () => Array.isArray(db.widgetContas) ? db.contas.filter(c => db.widgetContas.includes(c.id)) : db.contas;
 function resumoWidget() {
-  const k = mesAtual(), ts = gruposDe('dividas').flatMap(g => g.fichas).map(totalFicha);
-  const gasto = movGastos().reduce((t, m) => t + (m.data.startsWith(k) ? m.valor : 0), 0);
+  const k = mesAtual(), ts = gruposDe('dividas').flatMap(g => g.fichas).map(totalFicha), d0 = diaDe(hoje());
+  const doMes = movGastos().filter(m => m.data.startsWith(k)), gasto = doMes.reduce((t, m) => t + m.valor, 0);
+  const diasMes = new Date(Date.UTC(+k.slice(0, 4), +k.slice(5, 7), 0)).getUTCDate(), dias = Array(diasMes).fill(0);
+  for (const m of doMes) dias[+m.data.slice(8, 10) - 1] += m.valor;
+  const tipos = new Map();
+  for (const g of gruposDe('gastos')) for (const f of g.fichas) for (const m of f.movimentos)
+    if (m.data.startsWith(k)) { const id = tipoDe(m, f); tipos.set(id, (tipos.get(id) || 0) + m.valor); }
   return {
     em: new Date().toISOString(), mes: maiuscula(MESES_LONGOS[+k.slice(5) - 1]), totalContas: totalContas(), gastoMes: gasto,
     gastoHoje: movGastos().reduce((t, m) => t + (m.data === hoje() ? m.valor : 0), 0), orcamento: db.orcamento || 0,
     devemTe: ts.filter(t => t > 0).reduce((a, b) => a + b, 0), deves: -ts.filter(t => t < 0).reduce((a, b) => a + b, 0),
-    contas: db.contas.map(c => ({ nome: c.nome, valor: c.valor })), // para o widget das contas (Carteira, Revolut…)
+    nDividas: ts.filter(t => t).length, diaMes: +hoje().slice(8, 10), diasMes, dias,
+    tipos: [...tipos].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).slice(0, 4).map(([id, v]) => ({ nome: nomeTipo(id), valor: v })),
+    // as contas escolhidas: o saldo, quanto mudou em 7 dias e o saldo de cada um dos últimos 31 dias (a linha)
+    contas: contasWidget().map(c => { const pts = acumular(eventosConta(c));
+      return { nome: c.nome, valor: c.valor, var7: c.valor - valorEm(pts, d0 - 7), serie: Array.from({ length: 31 }, (_, i) => valorEm(pts, d0 - 30 + i)) }; }),
   };
 }
 function estadoSync(estado, erro = '') {
@@ -2904,19 +2915,115 @@ async function ligarSync() {
  * «resumo» (total, o mês e o orçamento, dívidas), «contas» (o saldo de cada conta) e «botoes» (Gasto, Dívida, Dividir).
  */
 const URL_APP = 'https://lopalha-creator.github.io/dinheiro/';
-const WIDGETS = [['resumo', 'Dinheiro', 'Total nas contas, o mês e o orçamento, dívidas'], ['contas', 'Dinheiro Contas', 'O que tens em cada conta'],
+/*
+ * Os widgets para o Scriptable, todos a preto (iPhone; no Mac aparecem os do iPhone, a partir do macOS Sonoma).
+ * Cada um tem pequeno, médio e grande. O código comum (letras, anel, linhas, colunas, ler o resumo) vai em todos.
+ */
+const WIDGETS = [['painel', 'Dinheiro Painel', 'Contas, o mês e dívidas (bom para o Mac)'], ['contas', 'Dinheiro Contas', 'As contas escolhidas, com 7 dias e a linha de 30'],
+  ['mes', 'Dinheiro Mês', 'Gasto do mês, orçamento e quanto podes gastar por dia'], ['dividas', 'Dinheiro Dívidas', 'Quanto te devem e quanto deves'],
   ['botoes', 'Dinheiro Botões', 'Gasto, Dívida e Dividir num toque']];
-function codigoWidget(tipo = 'resumo') {
-  const comum = `const euro = c => (c / 100).toLocaleString('pt-PT', { style: 'currency', currency: 'EUR' });
-const w = new ListWidget(), pequeno = config.widgetFamily === 'small';
-const g = new LinearGradient(); g.colors = [new Color('#3d63ff'), new Color('#7b4dff')]; g.locations = [0, 1];
-w.backgroundGradient = g; w.setPadding(14, 16, 14, 16);
-const texto = (onde, t, tam, forte, alfa = 1) => { const x = onde.addText(t); x.font = forte ? Font.boldRoundedSystemFont(tam) : Font.semiboldSystemFont(tam); x.textColor = new Color('#ffffff', alfa); x.minimumScaleFactor = 0.6; x.lineLimit = 1; return x; };
-const fim = async () => { w.refreshAfterDate = new Date(Date.now() + 20 * 60 * 1000); if (config.runsInWidget) Script.setWidget(w); else await w.presentMedium(); Script.complete(); };
-`;
-  const ler = `const GIST = '${lerPref('syncGist', '')}', DONO = '${lerPref('syncDono', '')}';
-// Vai buscar o resumo: primeiro à API do GitHub, depois ao endereço direto do ficheiro; sem rede, o último que leu.
-// Se não conseguir, devolve { erro } para o widget dizer porquê.
+const WIDGET_LIB = String.raw`// ---- comum a todos os widgets do Dinheiro (Scriptable). Fundo preto, letra arredondada do sistema. ----
+const FAM = config.widgetFamily || 'medium', PEQ = FAM === 'small', GRA = FAM === 'large' || FAM === 'extraLarge';
+const C = { fundo: new Color('#000000'), cartao: new Color('#1c1c1e'), txt: Color.white(), sec: new Color('#8e8e93'), trilho: new Color('#2c2c2e'), verde: new Color('#4fe0a6'), verm: new Color('#ff7a80') };
+const CORES = ['#5aa2ff', '#ff9a62', '#4fe0a6', '#b49cff', '#ff7ab6', '#ffd15a'];
+const cor = i => new Color(CORES[i % CORES.length]);
+const euro = c => (c / 100).toLocaleString('pt-PT', { style: 'currency', currency: 'EUR' });
+const curto = n => n === 'Conta corrente' ? 'Corrente' : n;
+const w = new ListWidget();
+w.backgroundColor = C.fundo;
+w.setPadding(14, 16, 14, 16);
+function txt(onde, t, tam, peso, c) {
+  const x = onde.addText(String(t));
+  x.font = peso === 'b' ? Font.boldRoundedSystemFont(tam) : peso === 'm' ? Font.semiboldRoundedSystemFont(tam) : Font.mediumRoundedSystemFont(tam);
+  x.textColor = c || C.txt; x.lineLimit = 1; x.minimumScaleFactor = 0.5;
+  return x;
+}
+function lin(onde) { const s = onde.addStack(); s.layoutHorizontally(); s.centerAlignContent(); return s; }
+function col(onde) { const s = onde.addStack(); s.layoutVertically(); return s; }
+// um valor grande, com os cêntimos mais pequenos: 65,44 €
+function valorGrande(onde, c, tam, cr) {
+  const s = onde.addStack(); s.layoutHorizontally(); s.bottomAlignContent();
+  const t = euro(c), i = t.lastIndexOf(',');
+  txt(s, t.slice(0, i), tam, 'b', cr); txt(s, t.slice(i), Math.round(tam * 0.55), 'b', cr);
+  return s;
+}
+function cartao(onde, pad) {
+  const s = onde.addStack(); s.layoutVertically(); s.backgroundColor = C.cartao; s.cornerRadius = 14;
+  const p = pad || 10; s.setPadding(p, p + 1, p, p + 1);
+  return s;
+}
+function imagem(larg, alt, desenho) {
+  const c = new DrawContext(); c.size = new Size(larg, alt); c.opaque = false; c.respectScreenScale = true;
+  desenho(c); return c.getImage();
+}
+function pontoImg(i) { return imagem(8, 8, c => { c.setFillColor(cor(i)); c.fillEllipse(new Rect(0, 0, 8, 8)); }); }
+function ponto(onde, i) { const p = onde.addImage(pontoImg(i)); p.imageSize = new Size(8, 8); return p; }
+function barraImg(q, larg, cr) {
+  return imagem(larg, 4, c => {
+    const f = new Path(); f.addRoundedRect(new Rect(0, 0, larg, 4), 2, 2); c.addPath(f); c.setFillColor(C.trilho); c.fillPath();
+    if (q > 0) { const p = new Path(); p.addRoundedRect(new Rect(0, 0, Math.max(4, Math.min(1, q) * larg), 4), 2, 2); c.addPath(p); c.setFillColor(cr); c.fillPath(); }
+  });
+}
+function barra(onde, q, larg, cr) { const i = onde.addImage(barraImg(q, larg, cr)); i.imageSize = new Size(larg, 4); return i; }
+// anel do orçamento (q = gasto / orçamento): branco, vermelho se passou
+function anelImg(q, tam, esp) {
+  return imagem(tam, tam, c => {
+    const r = (tam - esp) / 2, cx = tam / 2;
+    c.setStrokeColor(C.trilho); c.setLineWidth(esp); c.strokeEllipse(new Rect(esp / 2, esp / 2, tam - esp, tam - esp));
+    const a = Math.min(1, Math.max(0, q)), n = Math.max(2, Math.ceil(90 * a)), pts = [];
+    for (let k = 0; k <= n; k++) { const t = -Math.PI / 2 + 2 * Math.PI * a * k / n; pts.push(new Point(cx + r * Math.cos(t), cx + r * Math.sin(t))); }
+    const cr = q > 1 ? C.verm : C.txt;
+    if (a > 0) {
+      const p = new Path(); p.addLines(pts); c.addPath(p); c.setStrokeColor(cr); c.setLineWidth(esp); c.strokePath();
+      c.setFillColor(cr);
+      for (const e of [pts[0], pts[pts.length - 1]]) c.fillEllipse(new Rect(e.x - esp / 2, e.y - esp / 2, esp, esp));
+    }
+  });
+}
+// o anel com o texto por cima (a percentagem ou o valor)
+function anel(onde, q, tam, esp, cima, baixo) {
+  const s = onde.addStack(); s.size = new Size(tam, tam); s.backgroundImage = anelImg(q, tam, esp); s.layoutVertically();
+  s.addSpacer();
+  const a = lin(s); a.addSpacer(); txt(a, cima, Math.round(tam / 5.2), 'b'); a.addSpacer();
+  if (baixo) { const b = lin(s); b.addSpacer(); txt(b, baixo, Math.round(tam / 11), 'm', C.sec); b.addSpacer(); }
+  s.addSpacer();
+  return s;
+}
+// a linha dos últimos dias de uma conta
+function sparkImg(serie, larg, alt, cr) {
+  return imagem(larg, alt, c => {
+    const v = serie && serie.length > 1 ? serie : [0, 0], mn = Math.min(...v), mx = Math.max(...v), r = mx - mn || 1;
+    const pts = v.map((x, i) => new Point(i / (v.length - 1) * (larg - 4) + 2, alt - 3 - (x - mn) / r * (alt - 6)));
+    const p = new Path(); p.addLines(pts); c.addPath(p); c.setStrokeColor(cr); c.setLineWidth(2); c.strokePath();
+    const u = pts[pts.length - 1]; c.setFillColor(cr); c.fillEllipse(new Rect(u.x - 2.5, u.y - 2.5, 5, 5));
+  });
+}
+// as colunas dos dias do mês: os que passaram a branco, o de hoje mais forte, os que faltam a cinzento
+function colunasImg(dias, hoje, larg, alt) {
+  return imagem(larg, alt, c => {
+    const n = dias.length || 30, mx = Math.max(1, ...dias), bw = larg / n;
+    for (let i = 0; i < n; i++) {
+      const v = dias[i] || 0, h = i < hoje && v ? Math.max(3, v / mx * (alt - 1)) : 2;
+      const p = new Path(); p.addRoundedRect(new Rect(i * bw + bw * 0.18, alt - h, Math.max(1.5, bw * 0.64), h), 1.2, 1.2); c.addPath(p);
+      c.setFillColor(i >= hoje ? C.trilho : i === hoje - 1 ? C.txt : new Color('#ffffff', 0.62)); c.fillPath();
+    }
+  });
+}
+function colunas(onde, d, larg, alt) { const i = onde.addImage(colunasImg(d.dias || [], d.diaMes || 1, larg, alt)); i.imageSize = new Size(larg, alt); return i; }
+function variacao(onde, v, quando, tam) {
+  const t = v > 0 ? '▲ ' + euro(v) : v < 0 ? '▼ ' + euro(-v) : '= igual';
+  const s = lin(onde); txt(s, t, tam || 11, 'b', v > 0 ? C.verde : v < 0 ? C.verm : C.sec);
+  if (quando) { s.addSpacer(4); txt(s, quando, tam || 11, 'm', C.sec); }
+  return s;
+}
+const quando = d => { const h = new Date(d.em); return h.toLocaleTimeString('pt-PT', { hour: '2-digit', minute: '2-digit' }); };
+function rodape(d) { if (!d || !d.em) return; w.addSpacer(); const r = lin(w); r.addSpacer(); txt(r, quando(d), 9, 'm', new Color('#8e8e93', 0.7)); }
+// o que se pode gastar por dia até ao fim do mês
+function porDia(d) {
+  const faltam = Math.max(1, (d.diasMes || 30) - (d.diaMes || 1) + 1), resto = (d.orcamento || 0) - d.gastoMes;
+  if (!d.orcamento) return 'média ' + euro(Math.round(d.gastoMes / Math.max(1, d.diaMes || 1))) + '/dia';
+  return resto >= 0 ? 'Podes gastar ' + euro(Math.floor(resto / faltam)) + '/dia' : 'Passaste ' + euro(-resto);
+}
 async function resumo() {
   const fontes = [
     async () => {
@@ -2934,81 +3041,202 @@ async function resumo() {
       return await r.loadJSON();
     },
   ];
-  let erro = GIST ? '' : 'o código do widget não tem o gist: copia-o outra vez na app, com a sincronização ligada';
+  let erro = GIST ? '' : 'copia o widget outra vez na app, com a sincronização ligada';
   if (GIST) for (const f of fontes) {
-    try { const d = await f(); if (d && d.em) { Keychain.set('dinheiro-resumo', JSON.stringify(d)); return d; } erro = 'o resumo está vazio: abre a app e toca em Sincronizar agora'; }
+    try { const d = await f(); if (d && d.em) { Keychain.set('dinheiro-resumo', JSON.stringify(d)); return d; } erro = 'o resumo está vazio: na app, toca em Sincronizar agora'; }
     catch (e) { erro = String((e && e.message) || e); }
   }
   if (Keychain.contains('dinheiro-resumo')) return JSON.parse(Keychain.get('dinheiro-resumo'));
   return { erro };
 }
-const quando = d => { const h = new Date(d.em); return 'atualizado ' + h.toLocaleDateString('pt-PT', { day: 'numeric', month: 'short' }) + ' ' + h.toLocaleTimeString('pt-PT', { hour: '2-digit', minute: '2-digit' }); };
-`;
-  if (tipo === 'botoes') return `// Dinheiro Botões: widget para o Scriptable. Gasto e Dívida abrem o atalho «Dinheiro»; Dividir abre a app no Safari.
-${comum}const ATALHO = 'shortcuts://run-shortcut?name=' + encodeURIComponent('Dinheiro'), APP = '${URL_APP}';
-const botoes = [['Gasto', 'bag.fill', ATALHO], ['Dívida', 'person.2.fill', ATALHO], ['Dividir', 'arrow.triangle.branch', APP + '#dividir']];
-texto(w, 'Dinheiro', 12, false, 0.8);
-w.addSpacer();
-if (pequeno) { // o widget pequeno só tem um toque: abre o atalho
-  w.url = ATALHO;
-  const i = w.addImage(SFSymbol.named('plus.circle.fill').image); i.tintColor = Color.white(); i.imageSize = new Size(34, 34);
-  w.addSpacer(6); texto(w, 'Registar', 16, true);
-} else {
-  const linha = w.addStack(); linha.layoutHorizontally(); linha.spacing = 10;
-  for (const [nome, simbolo, url] of botoes) {
-    const b = linha.addStack(); b.layoutVertically(); b.url = url; b.backgroundColor = new Color('#ffffff', 0.18); b.cornerRadius = 16; b.setPadding(12, 0, 12, 0);
-    const cima = b.addStack(); cima.addSpacer(); const i = cima.addImage(SFSymbol.named(simbolo).image); i.tintColor = Color.white(); i.imageSize = new Size(24, 24); cima.addSpacer();
-    b.addSpacer(6);
-    const baixo = b.addStack(); baixo.addSpacer(); texto(baixo, nome, 14, true); baixo.addSpacer();
-  }
+// sem dados: diz porquê, e o widget acaba aqui
+function semDados(d, titulo, campo) {
+  if (d && d.em && (!campo || d[campo])) return false;
+  txt(w, titulo, 12, 'm', C.sec); w.addSpacer(6);
+  const t = txt(w, d && d.erro ? 'Não li o resumo: ' + d.erro : 'Na app, toca em Sincronizar agora.', 11, 'm'); t.lineLimit = 5;
+  return true;
 }
-w.addSpacer();
-await fim();
-`;
-  if (tipo === 'contas') return `// Dinheiro Contas: widget para o Scriptable. O saldo de cada conta (do resumo que a app sincroniza).
-${comum}${ler}const d = await resumo();
-texto(w, 'Contas', 12, false, 0.8);
-if (!d || !d.contas) { w.addSpacer(6); const t = texto(w, d && d.erro ? 'Não li o resumo: ' + d.erro : 'Abre a app e toca em Sincronizar agora.', 11, false); t.lineLimit = 4; }
-else {
-  w.addSpacer(6);
-  for (const c of d.contas.slice(0, pequeno ? 3 : 4)) {
-    const l = w.addStack(); l.layoutHorizontally(); l.centerAlignContent();
-    texto(l, c.nome, pequeno ? 12 : 14, false, 0.85); l.addSpacer(8); texto(l, euro(c.valor), pequeno ? 14 : 16, true);
-    w.addSpacer(pequeno ? 3 : 5);
-  }
-  w.addSpacer();
-  const t = w.addStack(); t.layoutHorizontally();
-  texto(t, 'Total', 11, false, 0.7); t.addSpacer(); texto(t, euro(d.totalContas), 12, true, 0.9);
-  w.addSpacer(2); texto(w, quando(d), 9, false, 0.6);
+async function fim() {
+  w.refreshAfterDate = new Date(Date.now() + 15 * 60 * 1000);
+  if (config.runsInWidget) Script.setWidget(w);
+  else if (PEQ) await w.presentSmall(); else if (GRA) await w.presentLarge(); else await w.presentMedium();
+  Script.complete();
 }
-await fim();
 `;
-  return `// Dinheiro: widget para o Scriptable. Mostra só totais (o resumo que a app sincroniza), sem movimentos.
-${comum}${ler}function barra(q, largura) {
-  const c = new DrawContext();
-  c.size = new Size(largura, 6); c.opaque = false; c.respectScreenScale = true;
-  const fundo = new Path(); fundo.addRoundedRect(new Rect(0, 0, largura, 6), 3, 3);
-  c.addPath(fundo); c.setFillColor(new Color('#ffffff', 0.3)); c.fillPath();
-  const cheio = new Path(); cheio.addRoundedRect(new Rect(0, 0, Math.max(6, Math.min(1, q) * largura), 6), 3, 3);
-  c.addPath(cheio); c.setFillColor(q > 1 ? new Color('#ff8a8f') : Color.white()); c.fillPath();
-  return c.getImage();
-}
+const WIDGET_CORPOS = {
+  contas: String.raw`// Dinheiro Contas: o saldo das contas escolhidas na app (Definições → Sincronizar e widget).
 const d = await resumo();
-texto(w, 'Dinheiro', 12, false, 0.8);
-if (!d || !d.em) {
-  w.addSpacer(6); const t = texto(w, d && d.erro ? 'Não li o resumo: ' + d.erro : 'Abre a app e toca em Sincronizar agora.', 11, false); t.lineLimit = 4;
-} else {
-  w.addSpacer(2);
-  texto(w, euro(d.totalContas), pequeno ? 24 : 30, true);
-  texto(w, 'nas contas', 11, false, 0.75);
-  w.addSpacer();
-  texto(w, d.mes + ': ' + euro(d.gastoMes) + (d.orcamento && !pequeno ? ' de ' + euro(d.orcamento) : ''), 12, false);
-  if (d.orcamento) { w.addSpacer(4); const i = w.addImage(barra(d.gastoMes / d.orcamento, pequeno ? 120 : 280)); i.imageSize = new Size(pequeno ? 120 : 280, 6); }
-  if (!pequeno) { w.addSpacer(4); texto(w, 'Hoje ' + euro(d.gastoHoje) + '  ·  Devem-te ' + euro(d.devemTe) + (d.deves ? '  ·  Deves ' + euro(d.deves) : ''), 11, false, 0.85); }
-  w.addSpacer(4); texto(w, quando(d), 9, false, 0.6);
+if (!semDados(d, 'Contas', 'contas')) {
+  const cs = d.contas, tot = cs.reduce((t, c) => t + c.valor, 0), v7 = cs.reduce((t, c) => t + (c.var7 || 0), 0);
+  if (PEQ) {
+    txt(w, 'Contas', 12, 'm', C.sec); w.addSpacer(2); valorGrande(w, tot, 26); w.addSpacer();
+    cs.slice(0, 4).forEach((c, i) => { const l = lin(w); ponto(l, i); l.addSpacer(6); txt(l, curto(c.nome), 11, 'm', C.sec); l.addSpacer(); txt(l, euro(c.valor), 12, 'b'); w.addSpacer(4); });
+  } else if (!GRA) {
+    const r = lin(w); r.topAlignContent();
+    const e = col(r); e.size = new Size(118, 138);
+    txt(e, 'Contas', 12, 'm', C.sec); e.addSpacer(3); valorGrande(e, tot, 28); txt(e, 'em ' + cs.length + ' contas', 11, 'm', C.sec);
+    e.addSpacer(); variacao(e, v7); txt(e, 'em 7 dias', 10, 'm', C.sec);
+    r.addSpacer(14);
+    const dd = col(r); dd.addSpacer(4);
+    cs.slice(0, 4).forEach((c, i) => {
+      const l = lin(dd); ponto(l, i); l.addSpacer(6); txt(l, c.nome, 12, 'm'); l.addSpacer(); txt(l, euro(c.valor), 14, 'b');
+      dd.addSpacer(5); barra(dd, tot > 0 ? Math.max(0, c.valor) / tot : 0, 176, cor(i)); dd.addSpacer(cs.length > 3 ? 6 : 11);
+    });
+    rodape(d);
+  } else {
+    const cab = lin(w); cab.topAlignContent();
+    const e = col(cab); txt(e, 'Contas', 12, 'm', C.sec); e.addSpacer(2); valorGrande(e, tot, 34);
+    cab.addSpacer(); const ch = cartao(cab, 6); variacao(ch, v7, '7 dias');
+    w.addSpacer(12);
+    cs.slice(0, 4).forEach((c, i) => {
+      const k = cartao(w, 10);
+      const a = lin(k); ponto(a, i); a.addSpacer(7); txt(a, c.nome, 13, 'b'); a.addSpacer(); txt(a, euro(c.valor), 17, 'b');
+      k.addSpacer(5);
+      const b = lin(k); b.bottomAlignContent(); variacao(b, c.var7 || 0, '7 dias'); b.addSpacer();
+      const s = b.addImage(sparkImg(c.serie, 140, 26, cor(i))); s.imageSize = new Size(140, 26);
+      w.addSpacer(8);
+    });
+    rodape(d);
+  }
 }
 await fim();
-`;
+`,
+  mes: String.raw`// Dinheiro Mês: o gasto do mês, o orçamento e quanto podes gastar por dia; no grande, para onde foi.
+const d = await resumo();
+if (!semDados(d, 'Mês')) {
+  const q = d.orcamento ? d.gastoMes / d.orcamento : 0, pct = d.orcamento ? Math.round(q * 100) + '%' : euro(d.gastoMes);
+  if (PEQ) {
+    txt(w, d.mes, 12, 'm', C.sec); w.addSpacer(4);
+    const l = lin(w); l.addSpacer(); anel(l, q, 96, 10, d.orcamento ? euro(d.gastoMes).replace(/\s€$/, '€') : euro(d.gastoMes), d.orcamento ? 'de ' + euro(d.orcamento) : 'este mês'); l.addSpacer();
+    w.addSpacer(4);
+    const b = lin(w); b.addSpacer(); txt(b, d.orcamento ? (d.orcamento >= d.gastoMes ? 'faltam ' + euro(d.orcamento - d.gastoMes) : 'passaste ' + euro(d.gastoMes - d.orcamento)) : 'hoje ' + euro(d.gastoHoje), 11, 'm', C.sec); b.addSpacer();
+  } else {
+    const r = lin(w);
+    anel(r, q, GRA ? 120 : 112, 11, pct, d.orcamento ? 'do orçamento' : 'este mês');
+    r.addSpacer(16);
+    const e = col(r);
+    txt(e, d.mes, 12, 'm', C.sec); e.addSpacer(1); valorGrande(e, d.gastoMes, GRA ? 30 : 26);
+    txt(e, (d.orcamento ? 'de ' + euro(d.orcamento) + ' · ' : '') + 'hoje ' + euro(d.gastoHoje), 11, 'm', C.sec);
+    if (!GRA) { e.addSpacer(8); colunas(e, d, 180, 28); }
+    e.addSpacer(7); txt(e, porDia(d), 12, 'b'); txt(e, 'até ao fim do mês', 10, 'm', C.sec);
+    if (GRA) {
+      w.addSpacer(14); colunas(w, d, 300, 42);
+      const x = lin(w); txt(x, '1', 9, 'm', C.sec); x.addSpacer(); txt(x, String(d.diaMes), 9, 'm', C.sec); x.addSpacer(); txt(x, String(d.diasMes || ''), 9, 'm', C.sec);
+      w.addSpacer(12);
+      const ts = d.tipos || [], mx = Math.max(1, ...ts.map(t => t.valor));
+      ts.slice(0, 4).forEach((t, i) => {
+        const l = lin(w); ponto(l, i); l.addSpacer(6); txt(l, t.nome, 12, 'm'); l.addSpacer(); txt(l, euro(t.valor), 12, 'b');
+        w.addSpacer(4); barra(w, t.valor / mx, 300, cor(i)); w.addSpacer(8);
+      });
+      rodape(d);
+    }
+  }
+}
+await fim();
+`,
+  painel: String.raw`// Dinheiro Painel: contas, o mês e dívidas num só widget (pensado para a secretária do Mac).
+const d = await resumo();
+if (!semDados(d, 'Dinheiro')) {
+  const cs = d.contas || [], tot = cs.reduce((t, c) => t + c.valor, 0), v7 = cs.reduce((t, c) => t + (c.var7 || 0), 0);
+  const q = d.orcamento ? d.gastoMes / d.orcamento : 0;
+  if (PEQ) {
+    txt(w, 'Dinheiro', 12, 'm', C.sec); w.addSpacer(2); valorGrande(w, tot, 24); variacao(w, v7, '7 dias', 10);
+    w.addSpacer();
+    const l = lin(w); txt(l, d.mes, 11, 'm', C.sec); l.addSpacer(); txt(l, euro(d.gastoMes), 12, 'b');
+    w.addSpacer(4); barra(w, q, 138, q > 1 ? C.verm : C.txt);
+    w.addSpacer(4); txt(w, porDia(d), 10, 'm', C.sec);
+  } else if (!GRA) {
+    const r = lin(w); r.topAlignContent();
+    const e = col(r); e.size = new Size(150, 138);
+    txt(e, 'Dinheiro', 12, 'm', C.sec); e.addSpacer(2); valorGrande(e, tot, 26); e.addSpacer(6);
+    cs.slice(0, 3).forEach((c, i) => { const l = lin(e); ponto(l, i); l.addSpacer(5); txt(l, curto(c.nome), 11, 'm', C.sec); l.addSpacer(); txt(l, euro(c.valor), 12, 'b'); e.addSpacer(3); });
+    r.addSpacer(12);
+    const m = cartao(r, 10); m.size = new Size(0, 138);
+    const ml = lin(m); ml.addSpacer(); anel(ml, q, 70, 8, d.orcamento ? Math.round(q * 100) + '%' : '', ''); ml.addSpacer();
+    m.addSpacer(4); const a = lin(m); a.addSpacer(); txt(a, d.mes + ' ' + euro(d.gastoMes), 11, 'b'); a.addSpacer();
+    const b = lin(m); b.addSpacer(); txt(b, porDia(d).replace('Podes gastar ', ''), 10, 'm', C.sec); b.addSpacer();
+  } else {
+    const cab = lin(w); cab.topAlignContent();
+    const e = col(cab); txt(e, 'Dinheiro', 12, 'm', C.sec); e.addSpacer(2); valorGrande(e, tot, 32);
+    cab.addSpacer(); const ch = cartao(cab, 6); variacao(ch, v7, '7 dias');
+    w.addSpacer(10);
+    const cl = lin(w); cl.spacing = 8;
+    cs.slice(0, 3).forEach((c, i) => { const k = cartao(cl, 9); const a = lin(k); ponto(a, i); a.addSpacer(5); txt(a, curto(c.nome), 11, 'm', C.sec); k.addSpacer(3); txt(k, euro(c.valor), 15, 'b'); k.size = new Size(Math.floor(312 / Math.min(3, cs.length || 1)) - 6, 0); });
+    w.addSpacer(9);
+    const m = cartao(w, 10); const ml = lin(m);
+    anel(ml, q, 74, 8, d.orcamento ? Math.round(q * 100) + '%' : '', '');
+    ml.addSpacer(12); const me = col(ml);
+    const t = lin(me); txt(t, d.mes, 12, 'm', C.sec); t.addSpacer(); txt(t, euro(d.gastoMes), 14, 'b'); if (d.orcamento) txt(t, ' / ' + euro(d.orcamento), 10, 'm', C.sec);
+    me.addSpacer(6); colunas(me, d, 196, 26); me.addSpacer(5); txt(me, porDia(d) + ' · hoje ' + euro(d.gastoHoje), 10, 'm', C.sec);
+    w.addSpacer(9);
+    const dv = lin(w); dv.spacing = 8;
+    const a = cartao(dv, 10); a.size = new Size(146, 0); txt(a, 'Devem-te', 11, 'm', C.sec); a.addSpacer(2); txt(a, euro(d.devemTe), 18, 'b', C.verde);
+    const b = cartao(dv, 10); b.size = new Size(146, 0); txt(b, 'Deves', 11, 'm', C.sec); b.addSpacer(2); txt(b, euro(d.deves), 18, 'b', d.deves ? C.verm : C.txt);
+    rodape(d);
+  }
+}
+await fim();
+`,
+  dividas: String.raw`// Dinheiro Dívidas: quanto te devem e quanto deves (sem nomes).
+const d = await resumo();
+if (!semDados(d, 'Dívidas')) {
+  const n = d.nDividas || 0, pessoas = n + (n === 1 ? ' pessoa' : ' pessoas') + ' em aberto';
+  if (PEQ) {
+    txt(w, 'Dívidas', 12, 'm', C.sec); w.addSpacer(8);
+    txt(w, 'Devem-te', 11, 'm', C.sec); valorGrande(w, d.devemTe, 24, C.verde);
+    w.addSpacer(6); txt(w, 'Deves', 11, 'm', C.sec); txt(w, euro(d.deves), 16, 'b', d.deves ? C.verm : C.txt);
+    w.addSpacer(); txt(w, pessoas, 10, 'm', C.sec);
+  } else if (GRA) {
+    // grande: cada lado num cartão largo, e a barra de quanto pesa cada um
+    txt(w, 'Dívidas', 12, 'm', C.sec); w.addSpacer(10);
+    const tot = Math.max(1, d.devemTe + d.deves);
+    const a = cartao(w, 14); const al = lin(a); txt(al, 'Devem-te', 13, 'm', C.sec); al.addSpacer(); a.addSpacer(4); valorGrande(a, d.devemTe, 34, C.verde);
+    a.addSpacer(8); barra(a, d.devemTe / tot, 296, C.verde);
+    w.addSpacer(10);
+    const b = cartao(w, 14); const bl = lin(b); txt(bl, 'Deves', 13, 'm', C.sec); bl.addSpacer(); b.addSpacer(4); valorGrande(b, d.deves, 34, d.deves ? C.verm : C.txt);
+    b.addSpacer(8); barra(b, d.deves / tot, 296, C.verm);
+    w.addSpacer(12); const s = lin(w); txt(s, pessoas, 12, 'm', C.sec); s.addSpacer(); txt(s, 'saldo ' + euro(d.devemTe - d.deves), 13, 'b', d.devemTe >= d.deves ? C.verde : C.verm);
+    rodape(d);
+  } else {
+    txt(w, 'Dívidas', 12, 'm', C.sec); w.addSpacer(10);
+    const l = lin(w); l.spacing = 10;
+    const a = cartao(l, 12); a.size = new Size(146, 0); txt(a, 'Devem-te', 12, 'm', C.sec); a.addSpacer(3); valorGrande(a, d.devemTe, 26, C.verde);
+    const b = cartao(l, 12); b.size = new Size(146, 0); txt(b, 'Deves', 12, 'm', C.sec); b.addSpacer(3); valorGrande(b, d.deves, 26, d.deves ? C.verm : C.txt);
+    w.addSpacer(10); const s = lin(w); txt(s, pessoas, 11, 'm', C.sec); s.addSpacer(); txt(s, 'saldo ' + euro(d.devemTe - d.deves), 11, 'b');
+    rodape(d);
+  }
+}
+await fim();
+`,
+  botoes: String.raw`// Dinheiro Botões: Gasto e Dívida abrem o atalho «Dinheiro»; Dividir abre a app no Safari.
+const ATALHO = 'shortcuts://run-shortcut?name=' + encodeURIComponent('Dinheiro');
+const botoes = [['Gasto', 'bag.fill', ATALHO, 0], ['Dívida', 'person.2.fill', ATALHO, 3], ['Dividir', 'arrow.triangle.branch', APP + '#dividir', 2]];
+txt(w, 'Dinheiro', 12, 'm', C.sec);
+w.addSpacer();
+if (PEQ) {
+  w.url = ATALHO;
+  const l = lin(w); l.addSpacer(); const i = l.addImage(SFSymbol.named('plus.circle.fill').image); i.tintColor = cor(0); i.imageSize = new Size(40, 40); l.addSpacer();
+  w.addSpacer(6); const t = lin(w); t.addSpacer(); txt(t, 'Registar', 16, 'b'); t.addSpacer();
+} else {
+  const l = lin(w); l.spacing = 10;
+  for (const [nome, simbolo, url, k] of botoes) {
+    const b = cartao(l, 12); b.url = url; b.size = new Size(98, GRA ? 140 : 84);
+    b.addSpacer();
+    const cima = lin(b); cima.addSpacer(); const i = cima.addImage(SFSymbol.named(simbolo).image); i.tintColor = cor(k); i.imageSize = new Size(24, 24); cima.addSpacer();
+    b.addSpacer(8);
+    const baixo = lin(b); baixo.addSpacer(); txt(baixo, nome, 14, 'b'); baixo.addSpacer();
+    b.addSpacer();
+  }
+}
+w.addSpacer();
+await fim();
+`,
+};
+function codigoWidget(tipo = 'painel') {
+  const t = WIDGET_CORPOS[tipo] ? tipo : 'painel'; // o antigo «resumo» passou a ser o painel
+  return `// ${WIDGETS.find(x => x[0] === t)[1]}: widget para o Scriptable, gerado pela app Dinheiro.
+const GIST = '${lerPref('syncGist', '')}', DONO = '${lerPref('syncDono', '')}', APP = '${URL_APP}';
+` + WIDGET_LIB + '\n' + WIDGET_CORPOS[t];
 }
 const COMANDO_MAC = `cd ~/Downloads && curl -fsSL -o Dinheiro.shortcut ${URL_ATALHO} && shortcuts sign -m anyone -i Dinheiro.shortcut -o Dinheiro-assinado.shortcut && open Dinheiro-assinado.shortcut`;
 
@@ -3068,7 +3296,10 @@ function seccaoDef(id) {
 /** Os widgets do Scriptable: copiar cada um e como os pôr (no iPhone e no Mac). Sem sincronização, só os botões. */
 function seccaoWidgets() {
   const lista = syncLigada() ? WIDGETS : WIDGETS.filter(x => x[0] === 'botoes');
-  return `<section class="cartao">${cabCartao('Widgets')}${lista.map(([id, nome, det]) => opcaoDef('copiar-widget', ic.colar, `Copiar «${nome}»`, det, id)).join('')}
+  const escolhidas = contasWidget();
+  return (syncLigada() ? `<section class="cartao">${cabCartao('Contas nos widgets')}${db.contas.map(c =>
+      `<label class="linha opcao">${avatar(c.nome, slotConta(c))}<span class="txt">${esc(c.nome)}</span><input type="checkbox" class="interruptor" data-a="widget-conta" data-id="${c.id}" ${escolhidas.includes(c) ? 'checked' : ''}></label>`).join('')}
+    </section>` : '') + `<section class="cartao">${cabCartao('Widgets')}${lista.map(([id, nome, det]) => opcaoDef('copiar-widget', ic.colar, `Copiar «${nome}»`, det, id)).join('')}
     ${syncLigada() ? '' : '<p class="texto">Os widgets com valores (total, contas) precisam da sincronização ligada.</p>'}
     <details><summary class="linha opcao">${avatarIcone(ic.sino)}<span class="txt">Como pôr um widget</span><span class="chev">${ic.voltar}</span></summary>
       <p class="texto">1. Instala a app <b>Scriptable</b> (grátis, App Store).<br>2. Aqui, toca em <b>Copiar</b> no widget que queres.<br>3. No Scriptable, toca em <b>+</b>, cola e dá-lhe o mesmo nome (ex.: «Dinheiro Contas»).<br>4. No ecrã principal, mantém o dedo, toca em <b>+</b>, escolhe <b>Scriptable</b> (pequeno ou médio) e adiciona.<br>5. Mantém o dedo no widget → <b>Editar widget</b> → Script: o que colaste.<br><br><b>Botões:</b> Gasto e Dívida abrem o atalho «Dinheiro»; Dividir abre a app no Safari (liga lá a sincronização uma vez para ter os teus dados).<br><b>No Mac</b> (macOS Sonoma ou mais recente): clica na secretária com o botão direito → <b>Editar widgets</b> e procura os do iPhone (Scriptable). O iPhone tem de estar perto ou na mesma rede Wi-Fi.</p></details></section>`;
@@ -3232,8 +3463,14 @@ document.addEventListener('click', e => {
     case 'def': folhaDef(id); return;
     case 'sync-ligar': folhaSync(); return;
     case 'sync-agora': puxar(true); return;
+    case 'widget-conta': { // que contas aparecem nos widgets (fica nos dados, para os dois aparelhos)
+      const ids = contasWidget().map(c => c.id), i = ids.indexOf(id);
+      if (i >= 0) ids.splice(i, 1); else ids.push(id);
+      db.widgetContas = db.contas.map(c => c.id).filter(x => ids.includes(x));
+      guardar(); render(); return;
+    }
     case 'copiar-widget':
-      navigator.clipboard.writeText(codigoWidget(id || 'resumo')).then(() => toast('Código copiado: cola-o no Scriptable'), () => toast('Não foi possível copiar'));
+      navigator.clipboard.writeText(codigoWidget(id || 'painel')).then(() => toast('Código copiado: cola-o no Scriptable'), () => toast('Não foi possível copiar'));
       return;
     case 'sync-desligar':
       acoes('Desligar a sincronização neste aparelho?', [{ texto: 'Desligar (os dados ficam aqui)', perigo: true, fn: () => {
