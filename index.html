@@ -391,10 +391,11 @@ input.parte { flex: none; width: 96px; padding: 8px 10px; border-radius: 10px; b
   .tabs button { flex: none; max-width: none; flex-direction: row; gap: 12px; padding: 10px 12px; border-radius: 12px; font-size: 15px; }
   .tabs button:hover { background: var(--fill); }
   .tabs .on { background: var(--acc-suave); }
-  .pagina { max-width: 1180px; padding: 28px 32px 48px; column-count: 2; column-gap: 20px; }
-  .pagina > * { break-inside: avoid; }
-  .pagina > .cartao { display: inline-block; width: 100%; margin-bottom: 20px; }
-  .pagina > :is(.cab-tab, .cab-valor, .heroi, .perfil, .barra, .vazio, .rodape) { column-span: all; }
+  .pagina { max-width: 1180px; padding: 28px 32px 48px; }
+  /* as duas colunas são montadas em organizarColunas (as colunas do CSS partiam cartões a meio no Safari) */
+  .colunas-mac { display: flex; gap: 20px; align-items: flex-start; }
+  .coluna-mac { flex: 1; min-width: 0; }
+  .coluna-mac > .cartao { margin-bottom: 20px; }
   .heroi { margin: 0 0 20px; padding: 18px 24px 22px; border-radius: 28px; }
   .heroi-slides { margin: 0 -24px -14px; }
   .linha:is(button, label):hover, .lig:hover, .sug:hover { filter: brightness(.97); }
@@ -1795,8 +1796,25 @@ function render() {
   document.querySelectorAll('textarea.nota').forEach(alturaNota);
   const sl = $('.heroi-slides');
   if (sl && ui.slide) sl.scrollLeft = sl.clientWidth * ui.slide; // o total que estava à vista
+  organizarColunas();
   const corpo = camada?.def && $('#camada .folha-corpo');
   if (corpo) corpo.innerHTML = seccaoDef(camada.def);
+}
+
+/**
+ * Ecrã grande: os cartões vão para duas colunas, cada um inteiro na coluna que estiver mais curta; os cabeçalhos
+ * (título, total, topo da conta ou da pessoa) ficam por cima, à largura toda.
+ */
+function organizarColunas() {
+  const main = $('main.pagina');
+  if (!main || document.documentElement.clientWidth < 900) return;
+  const resto = [...main.children].filter(el => !el.matches('.cab-tab, .cab-valor, .heroi, .perfil, .barra, .vazio'));
+  if (resto.length < 2) return;
+  const grelha = document.createElement('div'), cols = [document.createElement('div'), document.createElement('div')], alt = [0, 0];
+  grelha.className = 'colunas-mac';
+  for (const c of cols) { c.className = 'coluna-mac'; grelha.append(c); }
+  resto[0].before(grelha);
+  for (const el of resto) { const i = alt[0] <= alt[1] ? 0 : 1; cols[i].append(el); alt[i] += el.offsetHeight + 20; }
 }
 
 /* ---------- folhas e menus ---------- */
