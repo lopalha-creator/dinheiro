@@ -3033,29 +3033,35 @@ function porDia(d) {
   if (!d.orcamento) return 'média ' + euro(Math.round(d.gastoMes / Math.max(1, d.diaMes || 1))) + '/dia';
   return resto >= 0 ? 'Podes gastar ' + euro(Math.floor(resto / faltam)) + '/dia' : 'Passaste ' + euro(-resto);
 }
+// O que aconteceu ao ir buscar o resumo (aparece ao correr o script no Scriptable, para se perceber o que falha).
+const DIAG = [];
 async function resumo() {
+  const fresco = '?t=' + Date.now(); // sem caches pelo caminho: lê sempre o resumo mais recente
   const fontes = [
-    async () => {
-      const r = new Request('https://api.github.com/gists/' + GIST);
-      r.headers = { Accept: 'application/vnd.github+json', 'User-Agent': 'Dinheiro-widget' };
+    ['endereço direto', async () => {
+      if (!DONO) throw new Error('falta o dono do gist (na app, toca em Sincronizar agora e copia o widget outra vez)');
+      const r = new Request('https://gist.githubusercontent.com/' + DONO + '/' + GIST + '/raw/resumo.json' + fresco);
+      r.headers = { 'User-Agent': 'Dinheiro-widget', 'Cache-Control': 'no-cache' };
+      return await r.loadJSON();
+    }],
+    ['API do GitHub', async () => {
+      const r = new Request('https://api.github.com/gists/' + GIST + fresco);
+      r.headers = { Accept: 'application/vnd.github+json', 'User-Agent': 'Dinheiro-widget', 'Cache-Control': 'no-cache' };
       const j = await r.loadJSON();
       if (!j.files) throw new Error((j.message || 'resposta sem ficheiros') + ' (' + r.response.statusCode + ')');
       if (!j.files['resumo.json']) throw new Error('o resumo ainda não foi enviado');
       return JSON.parse(j.files['resumo.json'].content);
-    },
-    async () => {
-      if (!DONO) throw new Error('falta o dono do gist');
-      const r = new Request('https://gist.githubusercontent.com/' + DONO + '/' + GIST + '/raw/resumo.json?v=' + Date.now());
-      r.headers = { 'User-Agent': 'Dinheiro-widget' };
-      return await r.loadJSON();
-    },
+    }],
   ];
   let erro = GIST ? '' : 'copia o widget outra vez na app, com a sincronização ligada';
-  if (GIST) for (const f of fontes) {
-    try { const d = await f(); if (d && d.em) { Keychain.set('dinheiro-resumo', JSON.stringify(d)); return d; } erro = 'o resumo está vazio: na app, toca em Sincronizar agora'; }
-    catch (e) { erro = String((e && e.message) || e); }
+  if (GIST) for (const [nome, f] of fontes) {
+    try {
+      const d = await f();
+      if (d && d.em) { DIAG.push(nome + ': ok'); Keychain.set('dinheiro-resumo', JSON.stringify(d)); d.fonte = nome; return d; }
+      erro = 'o resumo está vazio: na app, toca em Sincronizar agora'; DIAG.push(nome + ': ' + erro);
+    } catch (e) { erro = String((e && e.message) || e); DIAG.push(nome + ': ' + erro); }
   }
-  if (Keychain.contains('dinheiro-resumo')) { const d = JSON.parse(Keychain.get('dinheiro-resumo')); d.velho = erro; return d; }
+  if (Keychain.contains('dinheiro-resumo')) { const d = JSON.parse(Keychain.get('dinheiro-resumo')); d.velho = erro; d.fonte = 'guardado no iPhone'; return d; }
   return { erro };
 }
 // sem dados: diz porquê, e o widget acaba aqui
@@ -3067,6 +3073,14 @@ function semDados(d, titulo, campo) {
 }
 async function fim() {
   w.refreshAfterDate = new Date(Date.now() + 15 * 60 * 1000);
+  if (!config.runsInWidget && Keychain.contains('dinheiro-resumo')) { // a correr no Scriptable: diz o que leu e de onde
+    const d = JSON.parse(Keychain.get('dinheiro-resumo')), a = new Alert();
+    a.title = 'Dinheiro: o que o widget leu';
+    a.message = 'Gist: ' + (GIST || '(nenhum)') + '\nDono: ' + (DONO || '(nenhum)') + '\n\n' + DIAG.join('\n') +
+      '\n\nDados de: ' + new Date(d.em).toLocaleString('pt-PT') + '\nContas: ' + ((d.contas || []).map(c => c.nome).join(', ') || '(nenhuma)') +
+      '\nTotal: ' + euro(d.totalWidget != null ? d.totalWidget : (d.contas || []).reduce((t, c) => t + c.valor, 0)) + (d.rotuloTotal ? ' (' + d.rotuloTotal + ')' : '');
+    a.addAction('OK'); await a.present();
+  }
   if (config.runsInWidget) Script.setWidget(w);
   else if (PEQ) await w.presentSmall(); else if (GRA) await w.presentLarge(); else await w.presentMedium();
   Script.complete();
@@ -3080,6 +3094,7 @@ if (!semDados(d, 'Contas', 'contas')) {
   if (PEQ) {
     txt(w, 'Contas', 12, 'm', C.sec); w.addSpacer(2); valorGrande(w, tot, 26); w.addSpacer();
     cs.slice(0, 4).forEach((c, i) => { const l = lin(w); ponto(l, i); l.addSpacer(6); txt(l, curto(c.nome), 11, 'm', C.sec); l.addSpacer(); txt(l, euro(c.valor), 12, 'b'); w.addSpacer(4); });
+    if (d.velho || Date.now() - new Date(d.em) > 3600000) rodape(d); // no pequeno, a hora só quando os dados são antigos
   } else if (!GRA) {
     const r = lin(w); r.topAlignContent();
     const e = col(r); e.size = new Size(118, 138);
