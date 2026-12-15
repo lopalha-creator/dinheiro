@@ -2810,7 +2810,8 @@ function aplicarRemoto(rem) {
   toast('Atualizado com o outro aparelho');
 }
 function conflitoSync(rem) {
-  if (camada) return; // pergunta-se quando não houver nada aberto
+  if (camada && !camada.def) return; // a meio de escrever: pergunta-se depois
+  if (camada) { fechar(); setTimeout(() => conflitoSync(rem), 300); return; }
   abrir({ tipo: 'acoes', titulo: `Mudaste coisas neste aparelho e noutro (o outro ${new Date(rem.em).toLocaleString('pt-PT', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}). Com quais ficas?`, botoes: [
     { texto: 'Com as deste aparelho', fn: () => { setTimeout(() => enviar(true)); } },
     { texto: 'Com as do outro aparelho', fn: () => { setTimeout(() => aplicarRemoto(rem)); } },
@@ -3019,7 +3020,13 @@ function variacao(onde, v, quando, tam) {
   return s;
 }
 const quando = d => { const h = new Date(d.em); return h.toLocaleTimeString('pt-PT', { hour: '2-digit', minute: '2-digit' }); };
-function rodape(d) { if (!d || !d.em) return; w.addSpacer(); const r = lin(w); r.addSpacer(); txt(r, quando(d), 9, 'm', new Color('#8e8e93', 0.7)); }
+// em baixo, a hora dos dados; se não conseguiu ler os novos (ou se têm mais de uma hora), diz de quando são
+function rodape(d) {
+  if (!d || !d.em) return;
+  const h = new Date(d.em), antigo = d.velho || Date.now() - h > 3600000;
+  const t = antigo ? 'dados de ' + h.toLocaleDateString('pt-PT', { day: 'numeric', month: 'short' }) + ' ' + quando(d) + (d.velho ? ' · sem ligação' : '') : quando(d);
+  w.addSpacer(); const r = lin(w); r.addSpacer(); txt(r, t, 9, 'm', antigo ? new Color('#ffb347') : new Color('#8e8e93', 0.7));
+}
 // o que se pode gastar por dia até ao fim do mês
 function porDia(d) {
   const faltam = Math.max(1, (d.diasMes || 30) - (d.diaMes || 1) + 1), resto = (d.orcamento || 0) - d.gastoMes;
@@ -3048,7 +3055,7 @@ async function resumo() {
     try { const d = await f(); if (d && d.em) { Keychain.set('dinheiro-resumo', JSON.stringify(d)); return d; } erro = 'o resumo está vazio: na app, toca em Sincronizar agora'; }
     catch (e) { erro = String((e && e.message) || e); }
   }
-  if (Keychain.contains('dinheiro-resumo')) return JSON.parse(Keychain.get('dinheiro-resumo'));
+  if (Keychain.contains('dinheiro-resumo')) { const d = JSON.parse(Keychain.get('dinheiro-resumo')); d.velho = erro; return d; }
   return { erro };
 }
 // sem dados: diz porquê, e o widget acaba aqui
@@ -3296,10 +3303,11 @@ function seccaoDef(id) {
 /** Os widgets do Scriptable: copiar cada um e como os pôr (no iPhone e no Mac). Sem sincronização, só os botões. */
 function seccaoWidgets() {
   const lista = syncLigada() ? WIDGETS : WIDGETS.filter(x => x[0] === 'botoes');
-  const escolhidas = contasWidget();
+  const escolhidas = contasWidget(), r = resumoWidget();
   return (syncLigada() ? `<section class="cartao">${cabCartao('Contas nos widgets')}
       <div class="linha"><span class="txt">Total</span><div class="seg curto">${[['', 'Destas contas'], ['todas', 'Todas']].map(([v, n]) =>
-        `<button data-a="widget-total" data-id="${v}" class="${(db.widgetTotal || '') === v ? 'on' : ''}">${n}</button>`).join('')}</div></div>${db.contas.map(c =>
+        `<button data-a="widget-total" data-id="${v}" class="${(db.widgetTotal || '') === v ? 'on' : ''}">${n}</button>`).join('')}</div></div>
+      <p class="texto">Os widgets mostram: <b>${esc(escolhidas.map(c => c.nome).join(', ') || 'nenhuma conta')}</b> · total <b>${euro(r.totalWidget)}</b> (${esc(r.rotuloTotal)}).</p>${db.contas.map(c =>
       `<label class="linha opcao">${avatar(c.nome, slotConta(c))}<span class="txt">${esc(c.nome)}</span><input type="checkbox" class="interruptor" data-a="widget-conta" data-id="${c.id}" ${escolhidas.includes(c) ? 'checked' : ''}></label>`).join('')}
     </section>` : '') + `<section class="cartao">${cabCartao('Widgets')}${lista.map(([id, nome, det]) => opcaoDef('copiar-widget', ic.colar, `Copiar «${nome}»`, det, id)).join('')}
     ${syncLigada() ? '' : '<p class="texto">Os widgets com valores (total, contas) precisam da sincronização ligada.</p>'}
