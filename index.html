@@ -2747,7 +2747,7 @@ async function gh(caminho, o = {}, token = lerPref('syncToken', '')) {
   return r.json();
 }
 const conteudoGist = async f => !f ? null : f.truncated ? (await fetch(f.raw_url, { cache: 'no-store' })).text() : f.content;
-/** Só totais, para o widget: nada de movimentos, nomes ou contas. */
+/** Para os widgets: totais e o saldo de cada conta; nada de movimentos, pessoas ou descrições. */
 function resumoWidget() {
   const k = mesAtual(), ts = gruposDe('dividas').flatMap(g => g.fichas).map(totalFicha);
   const gasto = movGastos().reduce((t, m) => t + (m.data.startsWith(k) ? m.valor : 0), 0);
@@ -2755,6 +2755,7 @@ function resumoWidget() {
     em: new Date().toISOString(), mes: maiuscula(MESES_LONGOS[+k.slice(5) - 1]), totalContas: totalContas(), gastoMes: gasto,
     gastoHoje: movGastos().reduce((t, m) => t + (m.data === hoje() ? m.valor : 0), 0), orcamento: db.orcamento || 0,
     devemTe: ts.filter(t => t > 0).reduce((a, b) => a + b, 0), deves: -ts.filter(t => t < 0).reduce((a, b) => a + b, 0),
+    contas: db.contas.map(c => ({ nome: c.nome, valor: c.valor })), // para o widget das contas (Carteira, Revolut…)
   };
 }
 function estadoSync(estado, erro = '') {
@@ -2873,11 +2874,22 @@ async function ligarSync() {
     render();
   } catch (e) { aj.textContent = e.message; }
 }
-/** O programa do widget para o Scriptable, já com o endereço do resumo deste utilizador. */
-function codigoWidget() {
-  return `// Dinheiro: widget para o Scriptable. Mostra só totais (o resumo que a app sincroniza), sem movimentos.
-const GIST = '${lerPref('syncGist', '')}';
-const euro = c => (c / 100).toLocaleString('pt-PT', { style: 'currency', currency: 'EUR' });
+/*
+ * Os widgets para o Scriptable (iPhone; no Mac aparecem os do iPhone, a partir do macOS Sonoma):
+ * «resumo» (total, o mês e o orçamento, dívidas), «contas» (o saldo de cada conta) e «botoes» (Gasto, Dívida, Dividir).
+ */
+const URL_APP = 'https://lopalha-creator.github.io/dinheiro/';
+const WIDGETS = [['resumo', 'Dinheiro', 'Total nas contas, o mês e o orçamento, dívidas'], ['contas', 'Dinheiro Contas', 'O que tens em cada conta'],
+  ['botoes', 'Dinheiro Botões', 'Gasto, Dívida e Dividir num toque']];
+function codigoWidget(tipo = 'resumo') {
+  const comum = `const euro = c => (c / 100).toLocaleString('pt-PT', { style: 'currency', currency: 'EUR' });
+const w = new ListWidget(), pequeno = config.widgetFamily === 'small';
+const g = new LinearGradient(); g.colors = [new Color('#3d63ff'), new Color('#7b4dff')]; g.locations = [0, 1];
+w.backgroundGradient = g; w.setPadding(14, 16, 14, 16);
+const texto = (onde, t, tam, forte, alfa = 1) => { const x = onde.addText(t); x.font = forte ? Font.boldRoundedSystemFont(tam) : Font.semiboldSystemFont(tam); x.textColor = new Color('#ffffff', alfa); x.minimumScaleFactor = 0.6; x.lineLimit = 1; return x; };
+const fim = async () => { w.refreshAfterDate = new Date(Date.now() + 20 * 60 * 1000); if (config.runsInWidget) Script.setWidget(w); else await w.presentMedium(); Script.complete(); };
+`;
+  const ler = `const GIST = '${lerPref('syncGist', '')}';
 async function resumo() {
   try {
     const r = new Request('https://api.github.com/gists/' + GIST);
@@ -2889,7 +2901,49 @@ async function resumo() {
     return Keychain.contains('dinheiro-resumo') ? JSON.parse(Keychain.get('dinheiro-resumo')) : null;
   }
 }
-function barra(q, largura) {
+const quando = d => { const h = new Date(d.em); return 'atualizado ' + h.toLocaleDateString('pt-PT', { day: 'numeric', month: 'short' }) + ' ' + h.toLocaleTimeString('pt-PT', { hour: '2-digit', minute: '2-digit' }); };
+`;
+  if (tipo === 'botoes') return `// Dinheiro Botões: widget para o Scriptable. Gasto e Dívida abrem o atalho «Dinheiro»; Dividir abre a app no Safari.
+${comum}const ATALHO = 'shortcuts://run-shortcut?name=' + encodeURIComponent('Dinheiro'), APP = '${URL_APP}';
+const botoes = [['Gasto', 'bag.fill', ATALHO], ['Dívida', 'person.2.fill', ATALHO], ['Dividir', 'arrow.triangle.branch', APP + '#dividir']];
+texto(w, 'Dinheiro', 12, false, 0.8);
+w.addSpacer();
+if (pequeno) { // o widget pequeno só tem um toque: abre o atalho
+  w.url = ATALHO;
+  const i = w.addImage(SFSymbol.named('plus.circle.fill').image); i.tintColor = Color.white(); i.imageSize = new Size(34, 34);
+  w.addSpacer(6); texto(w, 'Registar', 16, true);
+} else {
+  const linha = w.addStack(); linha.layoutHorizontally(); linha.spacing = 10;
+  for (const [nome, simbolo, url] of botoes) {
+    const b = linha.addStack(); b.layoutVertically(); b.url = url; b.backgroundColor = new Color('#ffffff', 0.18); b.cornerRadius = 16; b.setPadding(12, 0, 12, 0);
+    const cima = b.addStack(); cima.addSpacer(); const i = cima.addImage(SFSymbol.named(simbolo).image); i.tintColor = Color.white(); i.imageSize = new Size(24, 24); cima.addSpacer();
+    b.addSpacer(6);
+    const baixo = b.addStack(); baixo.addSpacer(); texto(baixo, nome, 14, true); baixo.addSpacer();
+  }
+}
+w.addSpacer();
+await fim();
+`;
+  if (tipo === 'contas') return `// Dinheiro Contas: widget para o Scriptable. O saldo de cada conta (do resumo que a app sincroniza).
+${comum}${ler}const d = await resumo();
+texto(w, 'Contas', 12, false, 0.8);
+if (!d || !d.contas) { w.addSpacer(6); texto(w, 'Abre a app para sincronizar.', 13, false); }
+else {
+  w.addSpacer(6);
+  for (const c of d.contas.slice(0, pequeno ? 3 : 4)) {
+    const l = w.addStack(); l.layoutHorizontally(); l.centerAlignContent();
+    texto(l, c.nome, pequeno ? 12 : 14, false, 0.85); l.addSpacer(8); texto(l, euro(c.valor), pequeno ? 14 : 16, true);
+    w.addSpacer(pequeno ? 3 : 5);
+  }
+  w.addSpacer();
+  const t = w.addStack(); t.layoutHorizontally();
+  texto(t, 'Total', 11, false, 0.7); t.addSpacer(); texto(t, euro(d.totalContas), 12, true, 0.9);
+  w.addSpacer(2); texto(w, quando(d), 9, false, 0.6);
+}
+await fim();
+`;
+  return `// Dinheiro: widget para o Scriptable. Mostra só totais (o resumo que a app sincroniza), sem movimentos.
+${comum}${ler}function barra(q, largura) {
   const c = new DrawContext();
   c.size = new Size(largura, 6); c.opaque = false; c.respectScreenScale = true;
   const fundo = new Path(); fundo.addRoundedRect(new Rect(0, 0, largura, 6), 3, 3);
@@ -2898,29 +2952,21 @@ function barra(q, largura) {
   c.addPath(cheio); c.setFillColor(q > 1 ? new Color('#ff8a8f') : Color.white()); c.fillPath();
   return c.getImage();
 }
-const d = await resumo(), pequeno = config.widgetFamily === 'small';
-const w = new ListWidget();
-const g = new LinearGradient(); g.colors = [new Color('#3d63ff'), new Color('#7b4dff')]; g.locations = [0, 1];
-w.backgroundGradient = g; w.setPadding(14, 16, 14, 16);
-const texto = (t, tam, peso, alfa = 1) => { const x = w.addText(t); x.font = peso === 'b' ? Font.boldRoundedSystemFont(tam) : Font.semiboldSystemFont(tam); x.textColor = new Color('#ffffff', alfa); x.minimumScaleFactor = 0.6; x.lineLimit = 1; return x; };
-texto('Dinheiro', 12, 's', 0.8);
+const d = await resumo();
+texto(w, 'Dinheiro', 12, false, 0.8);
 if (!d || !d.em) {
-  w.addSpacer(6); texto('Abre a app no iPhone para sincronizar.', 13, 's');
+  w.addSpacer(6); texto(w, 'Abre a app no iPhone para sincronizar.', 13, false);
 } else {
   w.addSpacer(2);
-  texto(euro(d.totalContas), pequeno ? 24 : 30, 'b');
-  texto('nas contas', 11, 's', 0.75);
+  texto(w, euro(d.totalContas), pequeno ? 24 : 30, true);
+  texto(w, 'nas contas', 11, false, 0.75);
   w.addSpacer();
-  texto(d.mes + ': ' + euro(d.gastoMes) + (d.orcamento && !pequeno ? ' de ' + euro(d.orcamento) : ''), 12, 's');
+  texto(w, d.mes + ': ' + euro(d.gastoMes) + (d.orcamento && !pequeno ? ' de ' + euro(d.orcamento) : ''), 12, false);
   if (d.orcamento) { w.addSpacer(4); const i = w.addImage(barra(d.gastoMes / d.orcamento, pequeno ? 120 : 280)); i.imageSize = new Size(pequeno ? 120 : 280, 6); }
-  if (!pequeno) { w.addSpacer(4); texto('Hoje ' + euro(d.gastoHoje) + '  ·  Devem-te ' + euro(d.devemTe) + (d.deves ? '  ·  Deves ' + euro(d.deves) : ''), 11, 's', 0.85); }
-  w.addSpacer(4);
-  const h = new Date(d.em);
-  texto('atualizado ' + h.toLocaleDateString('pt-PT', { day: 'numeric', month: 'short' }) + ' ' + h.toLocaleTimeString('pt-PT', { hour: '2-digit', minute: '2-digit' }), 9, 's', 0.6);
+  if (!pequeno) { w.addSpacer(4); texto(w, 'Hoje ' + euro(d.gastoHoje) + '  ·  Devem-te ' + euro(d.devemTe) + (d.deves ? '  ·  Deves ' + euro(d.deves) : ''), 11, false, 0.85); }
+  w.addSpacer(4); texto(w, quando(d), 9, false, 0.6);
 }
-w.refreshAfterDate = new Date(Date.now() + 20 * 60 * 1000);
-if (config.runsInWidget) Script.setWidget(w); else await w.presentMedium();
-Script.complete();
+await fim();
 `;
 }
 const COMANDO_MAC = `cd ~/Downloads && curl -fsSL -o Dinheiro.shortcut ${URL_ATALHO} && shortcuts sign -m anyone -i Dinheiro.shortcut -o Dinheiro-assinado.shortcut && open Dinheiro-assinado.shortcut`;
@@ -2961,10 +3007,10 @@ function seccaoDef(id) {
   if (id === 'sync') return syncLigada()
     ? `<section class="cartao"><p class="texto"><span id="sync-estado">${esc(textoSync())}</span>. Os outros aparelhos (Mac, iPad) com o mesmo código e palavra-passe ficam iguais a este.</p>
         ${opcao('sync-agora', ic.atualizar, 'Sincronizar agora')}</section>
-      <section class="cartao">${cabCartao('Widget')}${opcao('copiar-widget', ic.colar, 'Copiar o código do widget', 'para colar no Scriptable')}
-        <p class="texto">1. Instala a app <b>Scriptable</b> (grátis, App Store).<br>2. Toca em <b>Copiar o código do widget</b>.<br>3. No Scriptable, toca em <b>+</b>, cola o código e dá-lhe o nome «Dinheiro».<br>4. No ecrã principal, mantém o dedo, toca em <b>+</b>, escolhe <b>Scriptable</b> e adiciona.<br>5. Mantém o dedo no widget → <b>Editar widget</b> → Script: <b>Dinheiro</b>.</p></section>
+      ${seccaoWidgets()}
       <section class="cartao">${opcao('sync-desligar', ic.lixo, 'Desligar a sincronização neste aparelho')}</section>`
-    : `<section class="cartao"><p class="texto">Mantém o iPhone e o Mac iguais e alimenta o widget do ecrã principal. Os dados vão cifrados para a tua conta GitHub.</p>${opcao('sync-ligar', ic.atualizar, 'Ligar a sincronização')}</section>`;
+    : `<section class="cartao"><p class="texto">Mantém o iPhone e o Mac iguais e alimenta os widgets do ecrã principal. Os dados vão cifrados para a tua conta GitHub.</p>${opcao('sync-ligar', ic.atualizar, 'Ligar a sincronização')}</section>
+      ${seccaoWidgets()}`;
   if (id === 'tipos') return `<section class="cartao">${db.categorias.map(c => linha(c.nome, '', { a: 'tipo-def', id: c.id, avatar: avatar(c.nome, slotTipo(c.id)) })).join('')}
       ${btnAdicionar('novo-tipo', 'Novo tipo')}</section><p class="rodape">A app adivinha o tipo de cada gasto pela descrição e aprende quando o corriges.</p>`;
   if (id === 'atalho') { const np = nomesAtalho('dividas').length;
@@ -2977,6 +3023,14 @@ function seccaoDef(id) {
         <p class="texto">Cola no Terminal do Mac e toca em Adicionar atalho.</p>
         <div class="botoes-linha"><button class="btn-sec" data-a="copiar-comando">Copiar comando</button></div></details></section>`; }
   return '';
+}
+/** Os widgets do Scriptable: copiar cada um e como os pôr (no iPhone e no Mac). Sem sincronização, só os botões. */
+function seccaoWidgets() {
+  const lista = syncLigada() ? WIDGETS : WIDGETS.filter(x => x[0] === 'botoes');
+  return `<section class="cartao">${cabCartao('Widgets')}${lista.map(([id, nome, det]) => opcaoDef('copiar-widget', ic.colar, `Copiar «${nome}»`, det, id)).join('')}
+    ${syncLigada() ? '' : '<p class="texto">Os widgets com valores (total, contas) precisam da sincronização ligada.</p>'}
+    <details><summary class="linha opcao">${avatarIcone(ic.sino)}<span class="txt">Como pôr um widget</span><span class="chev">${ic.voltar}</span></summary>
+      <p class="texto">1. Instala a app <b>Scriptable</b> (grátis, App Store).<br>2. Aqui, toca em <b>Copiar</b> no widget que queres.<br>3. No Scriptable, toca em <b>+</b>, cola e dá-lhe o mesmo nome (ex.: «Dinheiro Contas»).<br>4. No ecrã principal, mantém o dedo, toca em <b>+</b>, escolhe <b>Scriptable</b> (pequeno ou médio) e adiciona.<br>5. Mantém o dedo no widget → <b>Editar widget</b> → Script: o que colaste.<br><br><b>Botões:</b> Gasto e Dívida abrem o atalho «Dinheiro»; Dividir abre a app no Safari (liga lá a sincronização uma vez para ter os teus dados).<br><b>No Mac</b> (macOS Sonoma ou mais recente): clica na secretária com o botão direito → <b>Editar widgets</b> e procura os do iPhone (Scriptable). O iPhone tem de estar perto ou na mesma rede Wi-Fi.</p></details></section>`;
 }
 /** Abre uma secção das Definições numa folha; o conteúdo atualiza-se sozinho (ver render). */
 function folhaDef(id) {
@@ -3138,7 +3192,7 @@ document.addEventListener('click', e => {
     case 'sync-ligar': folhaSync(); return;
     case 'sync-agora': puxar(); return;
     case 'copiar-widget':
-      navigator.clipboard.writeText(codigoWidget()).then(() => toast('Código copiado: cola-o no Scriptable'), () => toast('Não foi possível copiar'));
+      navigator.clipboard.writeText(codigoWidget(id || 'resumo')).then(() => toast('Código copiado: cola-o no Scriptable'), () => toast('Não foi possível copiar'));
       return;
     case 'sync-desligar':
       acoes('Desligar a sincronização neste aparelho?', [{ texto: 'Desligar (os dados ficam aqui)', perigo: true, fn: () => {
@@ -3583,6 +3637,18 @@ function lerLinkAtalho() {
   importarAtalho(texto, 'link');
 }
 addEventListener('hashchange', lerLinkAtalho);
+/** Abre logo uma ação a partir do endereço (ex.: …/dinheiro/#dividir, do widget): depois de receber o que há de novo. */
+function lerLinkAcao() {
+  const a = { '#dividir': 'dividir', '#gasto': 'gastos', '#divida': 'dividas' }[location.hash];
+  if (!a) return;
+  history.replaceState(null, '', location.pathname + location.search);
+  Promise.resolve(puxar()).finally(() => setTimeout(() => {
+    if (camada) fechar();
+    irPara('resumo'); render(); scrollTo(0, 0);
+    if (a === 'dividir') folhaPartilha(); else $(`[data-a="rapido"][data-id="${a}"]`)?.click();
+  }, 300));
+}
+addEventListener('hashchange', lerLinkAcao);
 
 document.documentElement.classList.toggle('oculto', ui.oculto);
 aplicarTema();
@@ -3590,8 +3656,9 @@ const fixasAoAbrir = lancarFixas();
 if (fixasAoAbrir) guardar();
 render();
 if (fixasAoAbrir) toast(`${fixasAoAbrir === 1 ? 'Lançada 1 despesa fixa' : `Lançadas ${fixasAoAbrir} despesas fixas`} em Gastos`);
-if (!location.hash.startsWith('#atalho=')) setTimeout(perguntarAtalho, 400); // com um link, o movimento que entra fica à vista
+if (!location.hash.startsWith('#atalho=') && !/^#(dividir|gasto|divida)$/.test(location.hash)) setTimeout(perguntarAtalho, 400); // com um link, o movimento que entra fica à vista
 lerLinkAtalho();
+lerLinkAcao();
 navigator.storage?.persist?.();
 setTimeout(puxar, 1200);
 addEventListener('online', () => puxar());
