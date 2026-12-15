@@ -1,6 +1,6 @@
 // Guarda a app em cache para abrir sem internet. Vai sempre primeiro ao servidor para receber as atualizações,
 // sem usar a cache do browser (o GitHub Pages deixa guardar as páginas 10 minutos).
-const CACHE = 'dinheiro-v7';
+const CACHE = 'dinheiro-v8';
 const FICHEIROS = ['./', './index.html', './manifest.webmanifest', './icon-180.png', './icon-192.png', './icon-512.png', './fonts/manrope.woff2'];
 
 self.addEventListener('install', e => {
@@ -19,6 +19,7 @@ self.addEventListener('activate', e => {
 self.addEventListener('fetch', e => {
   if (e.request.method !== 'GET') return;
   const url = new URL(e.request.url);
+  if (url.origin !== location.origin) return; // a sincronização (GitHub) vai direta, sem cache
   // "no-cache": confirma sempre com o servidor. Um pedido de navegação não se pode copiar com opções, daí o URL.
   const pedido = url.origin !== location.origin ? e.request
     : e.request.mode === 'navigate' ? new Request(url.href, { cache: 'no-cache', credentials: 'same-origin' })
