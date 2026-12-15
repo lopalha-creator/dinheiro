@@ -2810,6 +2810,7 @@ async function puxar(manual = false) {
   sync.aVer = true; estadoSync('a-ver');
   try {
     const g = await gh('/gists/' + lerPref('syncGist', ''));
+    if (g.owner?.login) gravarPref('syncDono', g.owner.login); // para o widget ler o resumo pelo endereço direto
     const txt = await conteudoGist(g.files['dinheiro.json']);
     const rem = txt && await decifrar(txt, lerPref('syncSenha', ''));
     sync.aVer = false; gravarPref('syncVerificado', new Date().toISOString());
@@ -2864,6 +2865,7 @@ async function ligarSync() {
   aj.textContent = 'A ligar…';
   try {
     const lista = await gh('/gists?per_page=100', {}, token), g = lista.find(x => x.description === SYNC_DESC);
+    if (g?.owner?.login) gravarPref('syncDono', g.owner.login);
     let rem = null;
     if (g) {
       const txt = await conteudoGist((await gh('/gists/' + g.id, {}, token)).files['dinheiro.json']);
@@ -2899,17 +2901,33 @@ w.backgroundGradient = g; w.setPadding(14, 16, 14, 16);
 const texto = (onde, t, tam, forte, alfa = 1) => { const x = onde.addText(t); x.font = forte ? Font.boldRoundedSystemFont(tam) : Font.semiboldSystemFont(tam); x.textColor = new Color('#ffffff', alfa); x.minimumScaleFactor = 0.6; x.lineLimit = 1; return x; };
 const fim = async () => { w.refreshAfterDate = new Date(Date.now() + 20 * 60 * 1000); if (config.runsInWidget) Script.setWidget(w); else await w.presentMedium(); Script.complete(); };
 `;
-  const ler = `const GIST = '${lerPref('syncGist', '')}';
+  const ler = `const GIST = '${lerPref('syncGist', '')}', DONO = '${lerPref('syncDono', '')}';
+// Vai buscar o resumo: primeiro à API do GitHub, depois ao endereço direto do ficheiro; sem rede, o último que leu.
+// Se não conseguir, devolve { erro } para o widget dizer porquê.
 async function resumo() {
-  try {
-    const r = new Request('https://api.github.com/gists/' + GIST);
-    r.headers = { Accept: 'application/vnd.github+json' };
-    const d = JSON.parse((await r.loadJSON()).files['resumo.json'].content);
-    if (d.em) Keychain.set('dinheiro-resumo', JSON.stringify(d));
-    return d;
-  } catch (e) {
-    return Keychain.contains('dinheiro-resumo') ? JSON.parse(Keychain.get('dinheiro-resumo')) : null;
+  const fontes = [
+    async () => {
+      const r = new Request('https://api.github.com/gists/' + GIST);
+      r.headers = { Accept: 'application/vnd.github+json', 'User-Agent': 'Dinheiro-widget' };
+      const j = await r.loadJSON();
+      if (!j.files) throw new Error((j.message || 'resposta sem ficheiros') + ' (' + r.response.statusCode + ')');
+      if (!j.files['resumo.json']) throw new Error('o resumo ainda não foi enviado');
+      return JSON.parse(j.files['resumo.json'].content);
+    },
+    async () => {
+      if (!DONO) throw new Error('falta o dono do gist');
+      const r = new Request('https://gist.githubusercontent.com/' + DONO + '/' + GIST + '/raw/resumo.json?v=' + Date.now());
+      r.headers = { 'User-Agent': 'Dinheiro-widget' };
+      return await r.loadJSON();
+    },
+  ];
+  let erro = GIST ? '' : 'o código do widget não tem o gist: copia-o outra vez na app, com a sincronização ligada';
+  if (GIST) for (const f of fontes) {
+    try { const d = await f(); if (d && d.em) { Keychain.set('dinheiro-resumo', JSON.stringify(d)); return d; } erro = 'o resumo está vazio: abre a app e toca em Sincronizar agora'; }
+    catch (e) { erro = String((e && e.message) || e); }
   }
+  if (Keychain.contains('dinheiro-resumo')) return JSON.parse(Keychain.get('dinheiro-resumo'));
+  return { erro };
 }
 const quando = d => { const h = new Date(d.em); return 'atualizado ' + h.toLocaleDateString('pt-PT', { day: 'numeric', month: 'short' }) + ' ' + h.toLocaleTimeString('pt-PT', { hour: '2-digit', minute: '2-digit' }); };
 `;
@@ -2937,7 +2955,7 @@ await fim();
   if (tipo === 'contas') return `// Dinheiro Contas: widget para o Scriptable. O saldo de cada conta (do resumo que a app sincroniza).
 ${comum}${ler}const d = await resumo();
 texto(w, 'Contas', 12, false, 0.8);
-if (!d || !d.contas) { w.addSpacer(6); texto(w, 'Abre a app para sincronizar.', 13, false); }
+if (!d || !d.contas) { w.addSpacer(6); const t = texto(w, d && d.erro ? 'Não li o resumo: ' + d.erro : 'Abre a app e toca em Sincronizar agora.', 11, false); t.lineLimit = 4; }
 else {
   w.addSpacer(6);
   for (const c of d.contas.slice(0, pequeno ? 3 : 4)) {
@@ -2965,7 +2983,7 @@ ${comum}${ler}function barra(q, largura) {
 const d = await resumo();
 texto(w, 'Dinheiro', 12, false, 0.8);
 if (!d || !d.em) {
-  w.addSpacer(6); texto(w, 'Abre a app no iPhone para sincronizar.', 13, false);
+  w.addSpacer(6); const t = texto(w, d && d.erro ? 'Não li o resumo: ' + d.erro : 'Abre a app e toca em Sincronizar agora.', 11, false); t.lineLimit = 4;
 } else {
   w.addSpacer(2);
   texto(w, euro(d.totalContas), pequeno ? 24 : 30, true);
@@ -3206,7 +3224,7 @@ document.addEventListener('click', e => {
       return;
     case 'sync-desligar':
       acoes('Desligar a sincronização neste aparelho?', [{ texto: 'Desligar (os dados ficam aqui)', perigo: true, fn: () => {
-        for (const k of ['syncToken', 'syncSenha', 'syncGist', 'syncVisto', 'syncSujo']) gravarPref(k, '');
+        for (const k of ['syncToken', 'syncSenha', 'syncGist', 'syncVisto', 'syncSujo', 'syncDono', 'syncVerificado']) gravarPref(k, '');
         toast('Sincronização desligada');
       } }]);
       return;
