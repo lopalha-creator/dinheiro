@@ -2768,6 +2768,10 @@ function resumoWidget() {
     // as contas escolhidas: o saldo, quanto mudou em 7 dias e o saldo de cada um dos últimos 31 dias (a linha)
     contas: contasWidget().map(c => { const pts = acumular(eventosConta(c));
       return { nome: c.nome, valor: c.valor, var7: c.valor - valorEm(pts, d0 - 7), serie: Array.from({ length: 31 }, (_, i) => valorEm(pts, d0 - 30 + i)) }; }),
+    // o total dos widgets: só o das contas escolhidas, ou o de todas as contas (o «Total nas contas» da app)
+    ...(() => { const todas = db.widgetTotal === 'todas', cs = todas ? db.contas.filter(c => c.noTotal) : contasWidget();
+      const v7 = cs.reduce((t, c) => t + c.valor - valorEm(acumular(eventosConta(c)), d0 - 7), 0);
+      return { totalWidget: cs.reduce((t, c) => t + c.valor, 0), var7Widget: v7, rotuloTotal: todas ? 'no total' : `em ${cs.length} ${cs.length === 1 ? 'conta' : 'contas'}` }; })(),
   };
 }
 function estadoSync(estado, erro = '') {
@@ -3065,14 +3069,14 @@ const WIDGET_CORPOS = {
   contas: String.raw`// Dinheiro Contas: o saldo das contas escolhidas na app (Definições → Sincronizar e widget).
 const d = await resumo();
 if (!semDados(d, 'Contas', 'contas')) {
-  const cs = d.contas, tot = cs.reduce((t, c) => t + c.valor, 0), v7 = cs.reduce((t, c) => t + (c.var7 || 0), 0);
+  const cs = d.contas, tot = d.totalWidget != null ? d.totalWidget : cs.reduce((t, c) => t + c.valor, 0), v7 = d.var7Widget != null ? d.var7Widget : cs.reduce((t, c) => t + (c.var7 || 0), 0);
   if (PEQ) {
     txt(w, 'Contas', 12, 'm', C.sec); w.addSpacer(2); valorGrande(w, tot, 26); w.addSpacer();
     cs.slice(0, 4).forEach((c, i) => { const l = lin(w); ponto(l, i); l.addSpacer(6); txt(l, curto(c.nome), 11, 'm', C.sec); l.addSpacer(); txt(l, euro(c.valor), 12, 'b'); w.addSpacer(4); });
   } else if (!GRA) {
     const r = lin(w); r.topAlignContent();
     const e = col(r); e.size = new Size(118, 138);
-    txt(e, 'Contas', 12, 'm', C.sec); e.addSpacer(3); valorGrande(e, tot, 28); txt(e, 'em ' + cs.length + ' contas', 11, 'm', C.sec);
+    txt(e, 'Contas', 12, 'm', C.sec); e.addSpacer(3); valorGrande(e, tot, 28); txt(e, d.rotuloTotal || ('em ' + cs.length + ' contas'), 11, 'm', C.sec);
     e.addSpacer(); variacao(e, v7); txt(e, 'em 7 dias', 10, 'm', C.sec);
     r.addSpacer(14);
     const dd = col(r); dd.addSpacer(4);
@@ -3135,7 +3139,7 @@ await fim();
   painel: String.raw`// Dinheiro Painel: contas, o mês e dívidas num só widget (pensado para a secretária do Mac).
 const d = await resumo();
 if (!semDados(d, 'Dinheiro')) {
-  const cs = d.contas || [], tot = cs.reduce((t, c) => t + c.valor, 0), v7 = cs.reduce((t, c) => t + (c.var7 || 0), 0);
+  const cs = d.contas || [], tot = d.totalWidget != null ? d.totalWidget : cs.reduce((t, c) => t + c.valor, 0), v7 = d.var7Widget != null ? d.var7Widget : cs.reduce((t, c) => t + (c.var7 || 0), 0);
   const q = d.orcamento ? d.gastoMes / d.orcamento : 0;
   if (PEQ) {
     txt(w, 'Dinheiro', 12, 'm', C.sec); w.addSpacer(2); valorGrande(w, tot, 24); variacao(w, v7, '7 dias', 10);
@@ -3293,7 +3297,9 @@ function seccaoDef(id) {
 function seccaoWidgets() {
   const lista = syncLigada() ? WIDGETS : WIDGETS.filter(x => x[0] === 'botoes');
   const escolhidas = contasWidget();
-  return (syncLigada() ? `<section class="cartao">${cabCartao('Contas nos widgets')}${db.contas.map(c =>
+  return (syncLigada() ? `<section class="cartao">${cabCartao('Contas nos widgets')}
+      <div class="linha"><span class="txt">Total</span><div class="seg curto">${[['', 'Destas contas'], ['todas', 'Todas']].map(([v, n]) =>
+        `<button data-a="widget-total" data-id="${v}" class="${(db.widgetTotal || '') === v ? 'on' : ''}">${n}</button>`).join('')}</div></div>${db.contas.map(c =>
       `<label class="linha opcao">${avatar(c.nome, slotConta(c))}<span class="txt">${esc(c.nome)}</span><input type="checkbox" class="interruptor" data-a="widget-conta" data-id="${c.id}" ${escolhidas.includes(c) ? 'checked' : ''}></label>`).join('')}
     </section>` : '') + `<section class="cartao">${cabCartao('Widgets')}${lista.map(([id, nome, det]) => opcaoDef('copiar-widget', ic.colar, `Copiar «${nome}»`, det, id)).join('')}
     ${syncLigada() ? '' : '<p class="texto">Os widgets com valores (total, contas) precisam da sincronização ligada.</p>'}
@@ -3444,6 +3450,7 @@ document.addEventListener('click', e => {
       db.widgetContas = db.contas.map(c => c.id).filter(x => ids.includes(x));
       guardar(); render(); return;
     }
+    case 'widget-total': db.widgetTotal = id || undefined; guardar(); render(); return; // fica nos dados, igual nos aparelhos
     case 'copiar-widget':
       navigator.clipboard.writeText(codigoWidget(id || 'painel')).then(() => toast('Código copiado: cola-o no Scriptable'), () => toast('Não foi possível copiar'));
       return;
