@@ -1229,7 +1229,7 @@ function vResumo() {
     <div class="heroi-slides">${totais.map(([rot, v, ev]) => `<div class="slide"><div class="heroi-rot">${rot}</div>
       <div class="valor-g">${euroG(v)}</div>${ev ? `<span class="pilula">${esc(ev.texto)} ${esc(ev.quando)}</span>` : ''}</div>`).join('')}</div>
     <div class="pontos">${totais.map(([rot], i) => `<button data-a="slide" data-id="${i}" class="${(ui.slide || 0) === i ? 'on' : ''}" aria-label="${rot}"></button>`).join('')}</div>
-    <div class="botoes-acao">${botaoAcao('rapido', ic.gastos, 'Gasto', 'gastos')}${botaoAcao('rapido', ic.dividas, 'Dívida', 'dividas')}${botaoAcao('partilha', ic.dividir, 'Dividir')}</div>
+    <div class="botoes-acao">${botaoAcao('rapido', ic.gastos, 'Gasto', 'gastos')}${botaoAcao('rapido', ic.dividas, 'Dívida', 'dividas')}${botaoAcao('partilha', ic.dividir, 'Dividir')}${botaoAcao('ficheiro-atalho', ic.ficheiro, 'Atalho')}</div>
   </header>`;
   if (vazio) return h + `<section class="cartao">${cabCartao('Começar')}
     <button class="linha acao" data-a="colar">${avatarIcone(ic.colar)}Colar os meus dados</button>
@@ -3282,9 +3282,7 @@ function seccaoDef(id) {
       ${btnAdicionar('novo-tipo', 'Novo tipo')}</section><p class="rodape">A app adivinha o tipo de cada gasto pela descrição e aprende quando o corriges.</p>`;
   if (id === 'atalho') { const np = nomesAtalho('dividas').length;
     return `<section class="cartao">${cabCartao('Importar')}${opcao('ficheiro-atalho', ic.ficheiro, 'Escolher atalho.txt')}
-      ${opcao('colar-atalho', ic.colar, 'Colar o que o atalho copiou')}
-      <label class="linha opcao">${avatarIcone(ic.sino)}<span class="txt">Perguntar ao abrir</span>
-        <input type="checkbox" class="interruptor" data-a="perguntar-atalho" ${lerPref('perguntarAtalho', '1') === '1' ? 'checked' : ''}></label></section>
+</section>
     <section class="cartao">${cabCartao('Configurar o atalho')}${opcao('copiar-nomes', ic.dividas, 'Copiar lista de pessoas', `${np} ${np === 1 ? 'pessoa' : 'pessoas'} · para o 1.º Texto do atalho`, 'dividas')}
       <details><summary class="linha opcao">${avatarIcone(ic.portatil)}<span class="txt">Reinstalar o atalho no Mac</span><span class="chev">${ic.voltar}</span></summary>
         <p class="texto">Cola no Terminal do Mac e toca em Adicionar atalho.</p>
@@ -3351,35 +3349,10 @@ function ficheiroEstranho(texto, nome, deNovo = ficheiroAtalho) {
     guardar: () => { fechar(); deNovo(); return false; },
   });
 }
-/** O atalho também copia todos os movimentos que guardou; aqui entram só os que a app ainda não tem. */
-function colarAtalho() {
-  if (!navigator.clipboard?.readText) { colar(); return; }
-  navigator.clipboard.readText().then(t => {
-    if (!t.trim()) { toast('Não há nada copiado. Corre o atalho e volta a tocar em Colar.'); return; }
-    if (t.trim().startsWith('{')) importar(t); else importarAtalho(t, 'colado');
-  }, () => colar()); // sem autorização para ler: abre a folha para colar à mão
-}
 
-// Ao abrir a app (ou ao voltar a ela depois de um minuto), pergunta se há movimentos do atalho para juntar.
-// Os Ficheiros só abrem depois de um toque, por isso é uma pergunta com o botão "Escolher atalho.txt".
-let escondidaDesde = 0;
 /** iPhone ou iPad (o iPad apresenta-se como Mac, mas tem ecrã tátil): onde o atalho corre. */
 const eIOS = () => /iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
-function perguntarAtalho() {
-  const vazio = !db.contas.length && db.grupos.every(g => !g.fichas.length);
-  // no Mac não se pergunta: o atalho corre no iPhone, e o que ele junta chega ao Mac pela sincronização
-  if (camada || vazio || !eIOS() || lerPref('perguntarAtalho', '1') !== '1') return;
-  acoes('Juntar os movimentos do atalho?', [
-    { texto: 'Escolher atalho.txt', fn: ficheiroAtalho },
-    { texto: 'Colar o que o atalho copiou', fn: colarAtalho },
-  ]);
-  camada.pergunta = true; // a atualização automática pode recarregar por cima desta pergunta (volta a aparecer)
-  $('.cancelar-acoes').textContent = 'Agora não';
-}
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'hidden') escondidaDesde = Date.now();
-  else if (escondidaDesde && Date.now() - escondidaDesde > 60000) perguntarAtalho();
-});
+// (a app já não pergunta pelo atalho ao abrir: o botão «Atalho» no Início escolhe o atalho.txt)
 
 /** Aviso curto em baixo. Com "desfazer" (uma função), fica mais tempo e tem o botão Desfazer. */
 function toast(t, desfazer) {
@@ -3744,14 +3717,9 @@ document.addEventListener('click', e => {
     case 'mais': case 'menu-copias': irPara('definicoes'); render(); scrollTo(0, 0); return;
     case 'tema': gravarPref('tema', id); aplicarTema(); render(); return;
     case 'slide': { const sl = $('.heroi-slides'); sl?.scrollTo({ left: sl.clientWidth * +id, behavior: 'smooth' }); return; }
-    case 'perguntar-atalho':
-      gravarPref('perguntarAtalho', b.checked ? '1' : '');
-      toast(b.checked ? 'Vai perguntar ao abrir' : 'Já não pergunta ao abrir');
-      return;
     case 'exportar': exportar(); return;
     case 'backup': backup(); return;
     case 'repor': repor(); return;
-    case 'colar-atalho': colarAtalho(); return;
     case 'ficheiro-atalho': ficheiroAtalho(); return;
     case 'copiar-amostra':
       navigator.clipboard.writeText(camada?.amostra || '').then(() => toast('Copiado'), () => toast('Não foi possível copiar'));
@@ -3936,7 +3904,6 @@ const fixasAoAbrir = lancarFixas();
 if (fixasAoAbrir) guardar();
 render();
 if (fixasAoAbrir) toast(`${fixasAoAbrir === 1 ? 'Lançada 1 despesa fixa' : `Lançadas ${fixasAoAbrir} despesas fixas`} em Gastos`);
-if (!location.hash.startsWith('#atalho=') && !/^#(dividir|gasto|divida)$/.test(location.hash)) setTimeout(perguntarAtalho, 400); // com um link, o movimento que entra fica à vista
 lerLinkAtalho();
 lerLinkAcao();
 navigator.storage?.persist?.();
