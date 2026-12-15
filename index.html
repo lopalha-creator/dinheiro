@@ -250,6 +250,7 @@ code { font: 700 14px/1.3 ui-monospace, Menlo, monospace; background: var(--fill
 .orc-l .neg { color: var(--verm); }
 .orc-btn { display: block; width: 100%; }
 .setas { display: flex; gap: 6px; }
+.alerta-linha { width: 9px; height: 9px; border-radius: 50%; background: var(--verm); flex: none; }
 .g-modos { margin: 0 16px 8px; }
 .g-modos button { flex: 1; }
 .setas .icbtn { font-size: 22px; font-weight: 700; line-height: 1; color: var(--acc); }
@@ -379,6 +380,28 @@ input.parte { flex: none; width: 96px; padding: 8px 10px; border-radius: 10px; b
 #toast.com-acao { pointer-events: auto; display: flex; align-items: center; gap: 14px; text-align: left; }
 #toast button { flex: none; color: #9db0ff; font-weight: 800; padding: 4px 0; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+/*
+ * Ecrã grande (Mac, iPad na horizontal): as abas passam para uma barra à esquerda, os cartões ficam em duas colunas
+ * (os cabeçalhos ocupam a largura toda) e as folhas aparecem ao centro, como janelas.
+ */
+@media (min-width: 900px) {
+  body { padding-left: 232px; }
+  .tabs { top: 0; right: auto; width: 232px; flex-direction: column; justify-content: flex-start; gap: 2px; padding: 28px 12px; border-top: 0; border-right: .5px solid var(--sep); }
+  .tabs::before { content: "Dinheiro"; font-size: 22px; font-weight: 800; letter-spacing: -.02em; color: var(--txt); padding: 0 12px 18px; }
+  .tabs button { flex: none; max-width: none; flex-direction: row; gap: 12px; padding: 10px 12px; border-radius: 12px; font-size: 15px; }
+  .tabs button:hover { background: var(--fill); }
+  .tabs .on { background: var(--acc-suave); }
+  .pagina { max-width: 1180px; padding: 28px 32px 48px; column-count: 2; column-gap: 20px; }
+  .pagina > * { break-inside: avoid; }
+  .pagina > .cartao { display: inline-block; width: 100%; margin-bottom: 20px; }
+  .pagina > :is(.cab-tab, .cab-valor, .heroi, .perfil, .barra, .vazio, .rodape) { column-span: all; }
+  .heroi { margin: 0 0 20px; padding: 18px 24px 22px; border-radius: 28px; }
+  .heroi-slides { margin: 0 -24px -14px; }
+  .linha:is(button, label):hover, .lig:hover, .sug:hover { filter: brightness(.97); }
+  .folha { top: 6vh; height: auto; max-height: 88vh; border-radius: 28px; box-shadow: 0 20px 60px rgba(0,0,0,.25); }
+  .folha-acoes { bottom: auto; top: 50%; transform: translateY(-50%); animation: aparece .2s; }
+  .barra-sel { left: 264px; }
+}
 </style>
 </head>
 <body>
@@ -671,7 +694,12 @@ function serieTotal(comDividas = true) {
 // Desenhados em SVG à mão (sem bibliotecas, para a app continuar a funcionar sem internet).
 // Ao arrastar o dedo, o valor e a data aparecem no cartão por cima, como na app Bolsa.
 const graficos = []; // um registo por gráfico no ecrã, refeito a cada render()
-const larguraGraf = () => Math.max(200, Math.min(document.documentElement.clientWidth, 640) - 64);
+// largura dos gráficos: a do cartão menos as margens; no ecrã grande, a de uma das duas colunas
+const larguraGraf = () => {
+  const l = document.documentElement.clientWidth;
+  if (l >= 900) return Math.max(240, Math.floor((Math.min(l - 232, 1180) - 64 - 20) / 2) - 32);
+  return Math.max(200, Math.min(l, 640) - 64);
+};
 const r1 = n => Math.round(n * 10) / 10;
 const rotuloY = c => fmtCompacto.format(c / 100);
 
@@ -1769,6 +1797,8 @@ function render() {
   document.querySelectorAll('textarea.nota').forEach(alturaNota);
   const sl = $('.heroi-slides');
   if (sl && ui.slide) sl.scrollLeft = sl.clientWidth * ui.slide; // o total que estava à vista
+  const corpo = camada?.def && $('#camada .folha-corpo');
+  if (corpo) corpo.innerHTML = seccaoDef(camada.def);
 }
 
 /* ---------- folhas e menus ---------- */
@@ -2903,44 +2933,63 @@ function faltaCopia() {
 }
 
 /** Separador Definições: o tema, o atalho do iPhone e as cópias de segurança. */
-function vDefinicoes() {
-  const ult = lerPref('atalho', ''), n = /^\d{4}-/.test(ult) ? diaDe(hoje()) - diaDe(ult) : null;
-  const quando = n === null ? 'ainda nenhuma' : n <= 0 ? 'hoje' : n === 1 ? 'ontem' : `há ${n} dias`;
-  const np = nomesAtalho('dividas').length, tema = lerPref('tema', '');
-  const opcao = (a, icone, texto, det = '', id = '') => `<button class="linha opcao" data-a="${a}"${id ? ` data-id="${id}"` : ''}>${avatarIcone(icone)}` +
-    `<span class="txt">${esc(texto)}${det ? `<span class="det">${esc(det)}</span>` : ''}</span></button>`;
-  return `<div class="cab-tab"><h1>Definições</h1></div>
-    <section class="cartao">${cabCartao('Tema')}
-      <div class="seg tema">${[['', 'Automático'], ['claro', 'Claro'], ['escuro', 'Escuro']].map(([id, nome]) =>
-        `<button data-a="tema" data-id="${id}" class="${tema === id ? 'on' : ''}">${nome}</button>`).join('')}</div></section>
-    <section class="cartao">${cabCartao('Cópia de segurança')}<p class="texto">${textoCopia()}</p>
+const opcaoDef = (a, icone, texto, det = '', id = '') => `<button class="linha opcao" data-a="${a}"${id ? ` data-id="${id}"` : ''}>${avatarIcone(icone)}` +
+  `<span class="txt">${esc(texto)}${det ? `<span class="det">${esc(det)}</span>` : ''}</span></button>`;
+/** As secções das Definições: o nome, o ícone, uma linha sobre o estado e o conteúdo (que abre numa folha). */
+const SECCOES_DEF = [
+  ['aparencia', 'Aparência', () => ic.olho, () => ({ '': 'Automático', claro: 'Claro', escuro: 'Escuro' })[lerPref('tema', '')] || 'Automático'],
+  ['copia', 'Cópia e exportar', () => ic.guardar, () => { const d = lerPref('copia', null); return d ? `última cópia ${dataCurta(d)}` : 'ainda sem cópia'; }],
+  ['sync', 'Sincronizar e widget', () => ic.atualizar, () => syncLigada() ? textoSync() : 'desligada'],
+  ['tipos', 'Tipos de gastos', () => ic.gastos, () => `${db.categorias.length} tipos`],
+  ['atalho', 'Atalho do iPhone', () => ic.ficheiro, () => { const ult = lerPref('atalho', ''), n = /^\d{4}-/.test(ult) ? diaDe(hoje()) - diaDe(ult) : null;
+    return 'última importação: ' + (n === null ? 'nenhuma' : n <= 0 ? 'hoje' : n === 1 ? 'ontem' : `há ${n} dias`); }],
+];
+function seccaoDef(id) {
+  const opcao = opcaoDef;
+  if (id === 'aparencia') { const tema = lerPref('tema', '');
+    return `<section class="cartao">${cabCartao('Tema')}<div class="seg tema">${[['', 'Automático'], ['claro', 'Claro'], ['escuro', 'Escuro']].map(([t, nome]) =>
+      `<button data-a="tema" data-id="${t}" class="${tema === t ? 'on' : ''}">${nome}</button>`).join('')}</div></section>
+      <section class="cartao"><label class="linha opcao">${avatarIcone(ic.olhoFechado)}<span class="txt">Esconder os valores<span class="det">também no olho do Início</span></span>
+        <input type="checkbox" class="interruptor" data-a="ocultar" ${ui.oculto ? 'checked' : ''}></label></section>`; }
+  if (id === 'copia') return `<section class="cartao"><p class="texto">${textoCopia()}</p>
       ${opcao('backup', ic.guardar, 'Guardar cópia de segurança', 'escolhe Guardar em Ficheiros → iCloud Drive')}
       <div class="linha"><span class="txt">Lembrar a cada</span><div class="seg curto">${['7', '30'].map(d =>
-        `<button data-a="dias-copia" data-id="${d}" class="${lerPref('diasCopia', '7') === d ? 'on' : ''}">${d} dias</button>`).join('')}</div></div>
-      ${opcao('exportar-csv', ic.tabela, 'Exportar para Excel', 'todos os movimentos numa tabela (.csv)')}
-      ${opcao('exportar', ic.partilhar, 'Exportar em texto')}
-      ${opcao('repor', ic.repor, 'Repor de um ficheiro')}
-      ${opcao('colar', ic.colar, 'Repor colando texto')}</section>
-    <section class="cartao">${cabCartao('Sincronizar e widget')}${syncLigada()
-      ? `<p class="texto"><span id="sync-estado">${esc(textoSync())}</span>. Os outros aparelhos (Mac, iPad) com o mesmo código e palavra-passe ficam iguais a este.</p>
-        ${opcao('sync-agora', ic.atualizar, 'Sincronizar agora')}
-        ${opcao('copiar-widget', ic.colar, 'Copiar o código do widget', 'para colar no Scriptable')}
-        <details><summary class="linha opcao">${avatarIcone(ic.sino)}<span class="txt">Como pôr o widget</span><span class="chev">${ic.voltar}</span></summary>
-          <p class="texto">1. Instala a app <b>Scriptable</b> (grátis, App Store).<br>2. Aqui, toca em <b>Copiar o código do widget</b>.<br>3. No Scriptable, toca em <b>+</b>, cola o código e dá-lhe o nome «Dinheiro».<br>4. No ecrã principal, mantém o dedo, toca em <b>+</b>, escolhe <b>Scriptable</b> (pequeno ou médio) e adiciona.<br>5. Toca no widget sem o largar, <b>Editar widget</b> → Script: <b>Dinheiro</b>.</p></details>
-        ${opcao('sync-desligar', ic.lixo, 'Desligar a sincronização neste aparelho')}`
-      : `<p class="texto">Mantém o iPhone e o Mac iguais e alimenta o widget do ecrã principal. Os dados vão cifrados para a tua conta GitHub.</p>${opcao('sync-ligar', ic.atualizar, 'Ligar a sincronização')}`}</section>
-    <section class="cartao">${cabCartao('Tipos de gastos')}${db.categorias.map(c => linha(c.nome, '', { a: 'tipo-def', id: c.id, avatar: avatar(c.nome, slotTipo(c.id)) })).join('')}
-      ${btnAdicionar('novo-tipo', 'Novo tipo')}</section>
-    <section class="cartao">${cabCartao('Atalho do iPhone')}<p class="texto">Última importação: ${quando}.</p>
-      ${opcao('ficheiro-atalho', ic.ficheiro, 'Escolher atalho.txt')}
+        `<button data-a="dias-copia" data-id="${d}" class="${lerPref('diasCopia', '7') === d ? 'on' : ''}">${d} dias</button>`).join('')}</div></div></section>
+    <section class="cartao">${cabCartao('Exportar')}${opcao('exportar-csv', ic.tabela, 'Exportar para Excel', 'todos os movimentos numa tabela (.csv)')}
+      ${opcao('exportar', ic.partilhar, 'Exportar em texto')}</section>
+    <section class="cartao">${cabCartao('Repor')}${opcao('repor', ic.repor, 'Repor de um ficheiro')}${opcao('colar', ic.colar, 'Repor colando texto')}</section>`;
+  if (id === 'sync') return syncLigada()
+    ? `<section class="cartao"><p class="texto"><span id="sync-estado">${esc(textoSync())}</span>. Os outros aparelhos (Mac, iPad) com o mesmo código e palavra-passe ficam iguais a este.</p>
+        ${opcao('sync-agora', ic.atualizar, 'Sincronizar agora')}</section>
+      <section class="cartao">${cabCartao('Widget')}${opcao('copiar-widget', ic.colar, 'Copiar o código do widget', 'para colar no Scriptable')}
+        <p class="texto">1. Instala a app <b>Scriptable</b> (grátis, App Store).<br>2. Toca em <b>Copiar o código do widget</b>.<br>3. No Scriptable, toca em <b>+</b>, cola o código e dá-lhe o nome «Dinheiro».<br>4. No ecrã principal, mantém o dedo, toca em <b>+</b>, escolhe <b>Scriptable</b> e adiciona.<br>5. Mantém o dedo no widget → <b>Editar widget</b> → Script: <b>Dinheiro</b>.</p></section>
+      <section class="cartao">${opcao('sync-desligar', ic.lixo, 'Desligar a sincronização neste aparelho')}</section>`
+    : `<section class="cartao"><p class="texto">Mantém o iPhone e o Mac iguais e alimenta o widget do ecrã principal. Os dados vão cifrados para a tua conta GitHub.</p>${opcao('sync-ligar', ic.atualizar, 'Ligar a sincronização')}</section>`;
+  if (id === 'tipos') return `<section class="cartao">${db.categorias.map(c => linha(c.nome, '', { a: 'tipo-def', id: c.id, avatar: avatar(c.nome, slotTipo(c.id)) })).join('')}
+      ${btnAdicionar('novo-tipo', 'Novo tipo')}</section><p class="rodape">A app adivinha o tipo de cada gasto pela descrição e aprende quando o corriges.</p>`;
+  if (id === 'atalho') { const np = nomesAtalho('dividas').length;
+    return `<section class="cartao">${cabCartao('Importar')}${opcao('ficheiro-atalho', ic.ficheiro, 'Escolher atalho.txt')}
       ${opcao('colar-atalho', ic.colar, 'Colar o que o atalho copiou')}
       <label class="linha opcao">${avatarIcone(ic.sino)}<span class="txt">Perguntar ao abrir</span>
-        <input type="checkbox" class="interruptor" data-a="perguntar-atalho" ${lerPref('perguntarAtalho', '1') === '1' ? 'checked' : ''}></label>
-      ${opcao('copiar-nomes', ic.dividas, 'Copiar lista de pessoas', `${np} ${np === 1 ? 'pessoa' : 'pessoas'} · para o 1.º Texto do atalho`, 'dividas')}
+        <input type="checkbox" class="interruptor" data-a="perguntar-atalho" ${lerPref('perguntarAtalho', '1') === '1' ? 'checked' : ''}></label></section>
+    <section class="cartao">${cabCartao('Configurar o atalho')}${opcao('copiar-nomes', ic.dividas, 'Copiar lista de pessoas', `${np} ${np === 1 ? 'pessoa' : 'pessoas'} · para o 1.º Texto do atalho`, 'dividas')}
       <details><summary class="linha opcao">${avatarIcone(ic.portatil)}<span class="txt">Reinstalar o atalho no Mac</span><span class="chev">${ic.voltar}</span></summary>
         <p class="texto">Cola no Terminal do Mac e toca em Adicionar atalho.</p>
-        <div class="botoes-linha"><button class="btn-sec" data-a="copiar-comando">Copiar comando</button></div></details></section>
-    <p class="rodape centro">Os dados ficam só neste iPhone.</p>`;
+        <div class="botoes-linha"><button class="btn-sec" data-a="copiar-comando">Copiar comando</button></div></details></section>`; }
+  return '';
+}
+/** Abre uma secção das Definições numa folha; o conteúdo atualiza-se sozinho (ver render). */
+function folhaDef(id) {
+  const sec = SECCOES_DEF.find(x => x[0] === id);
+  if (sec) abrir({ tipo: 'folha', titulo: sec[1], ok: false, def: id, corpo: seccaoDef(id) });
+}
+/** Separador Definições: uma lista curta; cada secção abre-se num toque. */
+function vDefinicoes() {
+  return `<div class="cab-tab"><h1>Definições</h1></div>
+    <section class="cartao">${SECCOES_DEF.map(([id, nome, icone, estado]) =>
+      `<button class="linha opcao" data-a="def" data-id="${id}">${avatarIcone(icone())}<span class="txt">${esc(nome)}<span class="det">${esc(estado())}</span></span>` +
+      `${id === 'copia' && faltaCopia() ? '<i class="alerta-linha" aria-label="Falta a cópia"></i>' : ''}<span class="chev">${ic.voltar}</span></button>`).join('')}</section>
+    <p class="rodape centro">${syncLigada() ? 'Os dados ficam neste aparelho e, cifrados, na tua conta GitHub.' : 'Os dados ficam só neste aparelho.'}</p>`;
 }
 
 /**
@@ -3082,6 +3131,7 @@ document.addEventListener('click', e => {
     case 'g-modo': ui.gModo = id; ui.gAncora = null; gravarPref('gModo', id); render(); return; // cada modo começa no período de hoje
     case 'ver-mes-es': folhaEntrouSaiu(id); return;
     case 'todos-movs': folhaTodos(); return;
+    case 'def': folhaDef(id); return;
     case 'sync-ligar': folhaSync(); return;
     case 'sync-agora': puxar(); return;
     case 'copiar-widget':
