@@ -2811,7 +2811,7 @@ async function puxar(manual = false) {
   try {
     const g = await gh('/gists/' + lerPref('syncGist', ''));
     if (g.owner?.login) gravarPref('syncDono', g.owner.login); // para o widget ler o resumo pelo endereço direto
-    const txt = await conteudoGist(g.files['dinheiro.json']);
+    const txt = await conteudoGist(g.files['dinheiro.json']), resumoRem = await conteudoGist(g.files['resumo.json']);
     const rem = txt && await decifrar(txt, lerPref('syncSenha', ''));
     sync.aVer = false; gravarPref('syncVerificado', new Date().toISOString());
     // uma folha aberta (o que se está a escrever) adia a mudança; a das Definições não, que é de onde se sincroniza
@@ -2821,9 +2821,22 @@ async function puxar(manual = false) {
       if (lerPref('syncSujo', '')) setTimeout(() => conflitoSync(rem), camada ? 300 : 0);
       else if (livre) aplicarRemoto(rem);
     } else if (lerPref('syncSujo', '') || !rem) { await enviar(); if (manual && !sync.erro) toast('Enviado para os outros aparelhos'); }
-    else if (manual) toast('Está tudo sincronizado');
+    else {
+      // nada a trocar, mas o resumo do widget pode estar velho (o dia mudou, ou a app passou a pôr lá mais coisas)
+      const widget = await atualizarResumo(resumoRem);
+      if (manual) toast(widget ? 'Está tudo sincronizado · widget atualizado' : 'Está tudo sincronizado');
+    }
     estadoSync('');
   } catch (e) { sync.aVer = false; estadoSync('', e.message); if (manual) toast('Não sincronizou: ' + e.message); }
+}
+/** Envia só o resumo do widget, se o que lá está for diferente do de agora (sem contar a hora). Devolve true se enviou. */
+async function atualizarResumo(atual) {
+  const novo = resumoWidget(), semHora = o => JSON.stringify({ ...o, em: 0 });
+  let velho = null;
+  try { velho = JSON.parse(atual || 'null'); } catch {}
+  if (velho && semHora(velho) === semHora(novo)) return false;
+  await gh('/gists/' + lerPref('syncGist', ''), { method: 'PATCH', body: JSON.stringify({ files: { 'resumo.json': { content: JSON.stringify(novo, null, 1) } } }) });
+  return true;
 }
 /** Envia os dados deste aparelho (cifrados) e o resumo para o widget. Com «forcar», mesmo que o outro tenha mudado. */
 async function enviar(forcar = false) {
