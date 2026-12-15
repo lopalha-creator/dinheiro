@@ -1229,15 +1229,13 @@ function vResumo() {
     <div class="heroi-slides">${totais.map(([rot, v, ev]) => `<div class="slide"><div class="heroi-rot">${rot}</div>
       <div class="valor-g">${euroG(v)}</div>${ev ? `<span class="pilula">${esc(ev.texto)} ${esc(ev.quando)}</span>` : ''}</div>`).join('')}</div>
     <div class="pontos">${totais.map(([rot], i) => `<button data-a="slide" data-id="${i}" class="${(ui.slide || 0) === i ? 'on' : ''}" aria-label="${rot}"></button>`).join('')}</div>
-    <div class="botoes-acao">${botaoAcao('rapido', ic.gastos, 'Gasto', 'gastos')}${botaoAcao('rapido', ic.dividas, 'Dívida', 'dividas')}${botaoAcao('partilha', ic.dividir, 'Dividir')}${botaoAcao('rapido', ic.atualizar, 'Atualizar', 'contas')}${botaoAcao('ficheiro-atalho', ic.ficheiro, 'Importar')}</div>
+    <div class="botoes-acao">${botaoAcao('rapido', ic.gastos, 'Gasto', 'gastos')}${botaoAcao('rapido', ic.dividas, 'Dívida', 'dividas')}${botaoAcao('partilha', ic.dividir, 'Dividir')}</div>
   </header>`;
   if (vazio) return h + `<section class="cartao">${cabCartao('Começar')}
     <button class="linha acao" data-a="colar">${avatarIcone(ic.colar)}Colar os meus dados</button>
     <button class="linha acao" data-a="repor">${avatarIcone(ic.repor)}Repor de um ficheiro</button></section>`;
 
-  // a cópia de segurança, à vista quando já passou o tempo escolhido em Definições (um toque guarda-a no iCloud)
-  if (faltaCopia()) h += `<section class="cartao">${cabCartao('Cópia de segurança')}<p class="texto">${textoCopia()} Na folha que abre, escolhe <b>Guardar em Ficheiros</b> → iCloud Drive.</p>
-    <button class="linha acao" data-a="backup">${avatarIcone(ic.guardar)}Guardar cópia agora</button></section>`;
+  // (a cópia de segurança fica em Definições: o ponto vermelho na aba avisa quando falta)
   const rec = recentes(5);
   if (rec.length) h += `<section class="cartao">${cabCartao('Últimos movimentos', `<button class="lig" data-a="todos-movs">Ver todos</button>`)}${rec.map(linhaRecente).join('')}</section>`;
 
@@ -3311,7 +3309,11 @@ function folhaDef(id) {
 }
 /** Separador Definições: uma lista curta; cada secção abre-se num toque. */
 function vDefinicoes() {
+  // em cima, o que antes estava no Início: atualizar o valor de uma conta e importar do atalho
   return `<div class="cab-tab"><h1>Definições</h1></div>
+    <section class="cartao">${opcaoDef('rapido', ic.atualizar, 'Atualizar o valor de uma conta', 'escolhe a conta e escreve o valor', 'contas')}
+      ${opcaoDef('ficheiro-atalho', ic.ficheiro, 'Importar do atalho', 'escolhe o atalho.txt')}
+      ${faltaCopia() ? opcaoDef('backup', ic.guardar, 'Guardar cópia de segurança agora', textoCopia().replace(/<[^>]+>/g, '')) : ''}</section>
     <section class="cartao">${SECCOES_DEF.map(([id, nome, icone, estado]) =>
       `<button class="linha opcao" data-a="def" data-id="${id}">${avatarIcone(icone())}<span class="txt">${esc(nome)}<span class="det">${esc(estado())}</span></span>` +
       `${id === 'copia' && faltaCopia() ? '<i class="alerta-linha" aria-label="Falta a cópia"></i>' : ''}<span class="chev">${ic.voltar}</span></button>`).join('')}</section>
