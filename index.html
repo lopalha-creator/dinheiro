@@ -2822,18 +2822,122 @@ function aplicarRemoto(rem) {
   db = migrar(rem.db);
   try { localStorage.setItem(CHAVE, JSON.stringify(db)); } catch {}
   sync.aplicando = false;
-  gravarPref('syncVisto', rem.em); gravarPref('syncSujo', '');
+  gravarPref('syncVisto', rem.em); gravarPref('syncSujo', ''); guardarBase(db);
   ui.ficha = { contas: null, dividas: null, gastos: null };
   render();
   toast('Atualizado com o outro aparelho');
 }
-function conflitoSync(rem) {
-  if (camada && !camada.def) return; // a meio de escrever: pergunta-se depois
-  if (camada) { fechar(); setTimeout(() => conflitoSync(rem), 300); return; }
-  abrir({ tipo: 'acoes', titulo: `Mudaste coisas neste aparelho e noutro (o outro ${new Date(rem.em).toLocaleString('pt-PT', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}). Com quais ficas?`, botoes: [
-    { texto: 'Com as deste aparelho', fn: () => { setTimeout(() => enviar(true)); } },
-    { texto: 'Com as do outro aparelho', fn: () => { setTimeout(() => aplicarRemoto(rem)); } },
-  ] });
+/*
+ * Juntar: quando os dois aparelhos mudaram coisas desde a última sincronização, fica com as mudanças dos dois.
+ * Compara cada um com o que estava sincronizado (a base): o que só um mudou fica como esse o deixou; um gasto
+ * acrescentado num e outro no outro ficam os dois; o que se apagou num desaparece. Se os dois mudaram a mesma
+ * coisa, fica a do outro aparelho. O dinheiro descontado das contas soma-se (os gastos dos dois saem da conta).
+ */
+const canon = v => JSON.stringify(v, (k, x) => x && typeof x === 'object' && !Array.isArray(x) ? Object.fromEntries(Object.keys(x).sort().map(j => [j, x[j]])) : x);
+const igual = (a, b) => canon(a) === canon(b);
+const eObj = x => x !== null && typeof x === 'object' && !Array.isArray(x);
+const comIds = a => Array.isArray(a) && a.every(x => eObj(x) && typeof x.id === 'string');
+function juntar3(b, l, r, chave) {
+  if (igual(l, r)) return l;
+  if (igual(b, l)) return r;
+  if (igual(b, r)) return l;
+  if (chave === 'hist' && Array.isArray(l) && Array.isArray(r)) return juntarPor(Array.isArray(b) ? b : [], l, r, 'data', juntarRegisto);
+  if (comIds(l) && comIds(r)) return juntarPor(comIds(b) ? b : [], l, r, 'id', juntar3);
+  if (eObj(l) && eObj(r)) {
+    const o = {}, bb = eObj(b) ? b : {};
+    for (const k of new Set([...Object.keys(r), ...Object.keys(l)])) { const v = juntar3(bb[k], l[k], r[k], k); if (v !== undefined) o[k] = v; }
+    return o;
+  }
+  return r; // os dois mudaram a mesma coisa: fica a do outro aparelho
+}
+/** Listas cujos elementos se reconhecem por uma chave (id, ou a data nos registos das contas). */
+function juntarPor(b, l, r, k, fn) {
+  const mb = new Map(b.map(x => [x[k], x])), ml = new Map(l.map(x => [x[k], x])), mr = new Map(r.map(x => [x[k], x])), res = [];
+  for (const x of r) {
+    if (ml.has(x[k]) || (fn === juntarRegisto && mb.has(x[k]))) { const v = fn(mb.get(x[k]), ml.get(x[k]), x, k); if (v !== undefined) res.push(v); }
+    else if (!mb.has(x[k])) res.push(x); // acrescentado no outro aparelho
+    // senão: apagado neste aparelho
+  }
+  for (const x of l) if (!mr.has(x[k])) {
+    if (fn === juntarRegisto && mb.has(x[k])) { const v = fn(mb.get(x[k]), x, undefined, k); if (v !== undefined) res.push(v); }
+    else if (!mb.has(x[k])) res.push(x); // acrescentado neste aparelho (o que o outro apagou fica apagado)
+  }
+  return res;
+}
+/** Um registo de uma conta num dia: o descontado soma-se; o resto junta-se como o resto; escrito à mão ganha ao do atalho. */
+function juntarRegisto(b, l, r) {
+  const d = x => x?.desconto || 0;
+  // o valor dos registos do atalho e dos que têm gastos descontados é contas (refaz-se no fim): não conta como mudança
+  const sem = x => { if (!x) return x; const { desconto, valor, ...o } = x; return x.auto || x.base != null ? o : { ...o, valor }; };
+  const desconto = d(l) + d(r) - d(b), manual = [l, r].some(x => x && !x.auto);
+  let h = juntar3(sem(b), sem(l), sem(r));
+  if (!h && !desconto) return undefined;
+  h = { ...(h || { data: (l || r || b).data }) };
+  if (manual) delete h.auto; else h.auto = true;
+  if (h.auto && !desconto) return undefined; // um registo do atalho sem gastos desaparece
+  if (h.valor == null) h.valor = h.base ?? 0;
+  if (!h.auto && desconto && h.base == null) h.base = h.valor;
+  if (desconto) h.desconto = desconto; else delete h.desconto;
+  return h;
+}
+/**
+ * Sem base guardada (a primeira vez): faz de base o que os dois têm em comum. Assim fica tudo o que cada um
+ * acrescentou, e o descontado de cada registo é o do outro aparelho menos os gastos que só ele tem.
+ */
+function baseComum(l, r) {
+  const soR = new Map(), ligados = (o, cam, m) => {
+    if (Array.isArray(o)) o.forEach(x => ligados(x, cam + '/' + (x?.id ?? ''), m));
+    else if (eObj(o)) {
+      if (typeof o.conta === 'string' && o.dataConta && o.descontado) m.set(cam, o);
+      for (const k in o) if (k !== 'hist' && o[k] && typeof o[k] === 'object') ligados(o[k], cam + '.' + k, m);
+    }
+    return m;
+  };
+  const ml = ligados(l, '', new Map());
+  for (const [cam, m] of ligados(r, '', new Map())) if (!ml.has(cam)) { const k = m.conta + '|' + m.dataConta; soR.set(k, (soR.get(k) || 0) + m.descontado); }
+  const comum = (l, r, chave, conta) => {
+    if (chave === 'hist' && Array.isArray(l) && Array.isArray(r)) {
+      const ml = new Map(l.map(x => [x.data, x]));
+      return r.filter(x => ml.has(x.data)).map(x => ({ ...x, desconto: (x.desconto || 0) - (soR.get(conta + '|' + x.data) || 0) }));
+    }
+    if (comIds(l) && comIds(r)) { const ml = new Map(l.map(x => [x.id, x])); return r.filter(x => ml.has(x.id)).map(x => comum(ml.get(x.id), x)); }
+    if (eObj(l) && eObj(r)) { const o = {}; for (const k in r) if (k in l) o[k] = comum(l[k], r[k], k, r.hist ? r.id : conta); return o; }
+    return r;
+  };
+  return comum(l, r);
+}
+/** Uma despesa fixa lançada nos dois aparelhos no mesmo dia fica só uma vez (e a conta só a desconta uma vez). */
+function tirarFixasRepetidas() {
+  const vistas = new Set();
+  for (const f of db.grupos.flatMap(g => g.fichas)) f.movimentos = f.movimentos.filter(m => {
+    if (!m.fixa) return true;
+    const k = m.fixa + '|' + m.data;
+    if (!vistas.has(k)) { vistas.add(k); return true; }
+    const l = contaLigada(m);
+    if (l?.h) devolver(l.c, l.h, m.descontado);
+    return false;
+  });
+}
+function guardarBase(dados) { try { localStorage.setItem('dinheiro.syncBase', typeof dados === 'string' ? dados : JSON.stringify(dados)); } catch {} }
+function lerBase() { try { return JSON.parse(localStorage.getItem('dinheiro.syncBase') || 'null'); } catch { return null; } }
+/** Os dois aparelhos mudaram: junta as mudanças, fica com o resultado e envia-o. Não pergunta nada. */
+function juntarSync(rem) {
+  if (camada && !camada.def) return; // a meio de escrever: junta-se na próxima verificação
+  const local = JSON.parse(JSON.stringify(db)), remoto = JSON.parse(JSON.stringify(rem.db));
+  try { localStorage.setItem('dinheiro.antesDeJuntar', JSON.stringify({ em: new Date().toISOString(), db: local })); } catch {}
+  const base = lerBase() || baseComum(local, remoto);
+  sync.aplicando = true;
+  db = migrar(juntar3(base, local, remoto));
+  for (const c of db.contas) if (c.hist?.length) ordenarHist(c);
+  tirarFixasRepetidas();
+  try { localStorage.setItem(CHAVE, JSON.stringify(db)); } catch {}
+  sync.aplicando = false;
+  gravarPref('syncVisto', rem.em); gravarPref('syncSujo', '1');
+  ui.ficha = { contas: null, dividas: null, gastos: null };
+  if (camada?.def) fechar();
+  render();
+  toast('Juntei as mudanças deste aparelho com as do outro');
+  setTimeout(() => enviar());
 }
 /** Vai ver se o outro aparelho mudou alguma coisa; se só este mudou, envia. */
 async function puxar(manual = false) {
@@ -2850,7 +2954,7 @@ async function puxar(manual = false) {
     const livre = !camada || camada.def;
     if (rem && rem.em > lerPref('syncVisto', '')) {
       if (livre && camada) fechar();
-      if (lerPref('syncSujo', '')) setTimeout(() => conflitoSync(rem), camada ? 300 : 0);
+      if (lerPref('syncSujo', '')) setTimeout(() => juntarSync(rem), camada ? 300 : 0);
       else if (livre) aplicarRemoto(rem);
     } else if (lerPref('syncSujo', '') || !rem) { await enviar(); if (manual && !sync.erro) toast('Enviado para os outros aparelhos'); }
     else {
@@ -2879,12 +2983,12 @@ async function enviar(forcar = false) {
     const id = lerPref('syncGist', '');
     if (!forcar) { // antes de escrever por cima, ver se o outro aparelho mudou entretanto
       const rem = await conteudoGist((await gh('/gists/' + id)).files['dinheiro.json']).then(t => t && decifrar(t, lerPref('syncSenha', '')));
-      if (rem && rem.em > lerPref('syncVisto', '')) { sync.aEnviar = false; estadoSync(''); conflitoSync(rem); return; }
+      if (rem && rem.em > lerPref('syncVisto', '')) { sync.aEnviar = false; estadoSync(''); juntarSync(rem); return; }
     }
-    const em = new Date().toISOString();
-    const conteudo = await cifrar({ em, db }, lerPref('syncSenha', ''));
+    const em = new Date().toISOString(), copia = JSON.stringify(db);
+    const conteudo = await cifrar({ em, db: JSON.parse(copia) }, lerPref('syncSenha', ''));
     await gh('/gists/' + id, { method: 'PATCH', body: JSON.stringify({ files: { 'dinheiro.json': { content: conteudo }, 'resumo.json': { content: JSON.stringify(resumoWidget(), null, 1) } } }) });
-    gravarPref('syncVisto', em); gravarPref('syncSujo', ''); gravarPref('syncVerificado', em);
+    gravarPref('syncVisto', em); gravarPref('syncSujo', JSON.stringify(db) === copia ? '' : '1'); gravarPref('syncVerificado', em); guardarBase(copia);
     sync.aEnviar = false; estadoSync('');
   } catch (e) { sync.aEnviar = false; estadoSync('', e.message); }
 }
@@ -2918,7 +3022,7 @@ async function ligarSync() {
     }
     const id = g ? g.id : (await gh('/gists', { method: 'POST', body: JSON.stringify({ description: SYNC_DESC, public: false,
       files: { 'dinheiro.json': { content: '{}' }, 'resumo.json': { content: '{}' } } }) }, token)).id;
-    gravarPref('syncToken', token); gravarPref('syncSenha', senha); gravarPref('syncGist', id); gravarPref('syncVisto', '');
+    gravarPref('syncToken', token); gravarPref('syncSenha', senha); gravarPref('syncGist', id); gravarPref('syncVisto', ''); guardarBase('null');
     const temAqui = db.contas.length || db.grupos.some(x => x.fichas.length);
     fechar();
     if (rem && temAqui) {
@@ -3497,7 +3601,7 @@ document.addEventListener('click', e => {
       return;
     case 'sync-desligar':
       acoes('Desligar a sincronização neste aparelho?', [{ texto: 'Desligar (os dados ficam aqui)', perigo: true, fn: () => {
-        for (const k of ['syncToken', 'syncSenha', 'syncGist', 'syncVisto', 'syncSujo', 'syncDono', 'syncVerificado']) gravarPref(k, '');
+        for (const k of ['syncToken', 'syncSenha', 'syncGist', 'syncVisto', 'syncSujo', 'syncDono', 'syncVerificado']) gravarPref(k, ''); guardarBase('null');
         toast('Sincronização desligada');
       } }]);
       return;
